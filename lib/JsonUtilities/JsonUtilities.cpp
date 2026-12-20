@@ -329,6 +329,9 @@ void JsonUtilities::load_json_settings(char* buffer){
     jsondoc["opengrill_server"]          = config::opengrill_server;
 
     jsondoc["mqtt_broker"]               = config::mqtt_broker;
+    jsondoc["mqtt_json"] = config::mqtt_json;
+    jsondoc["loxone_host"] = config::loxone_host;
+    jsondoc["loxone_udp_port"] = config::loxone_udp_port;
     jsondoc["mqtt_port"]                 = config::mqtt_port;
     jsondoc["mqtt_topic"]                = config::mqtt_topic;
     jsondoc["mqtt_user"]                 = config::mqtt_user;
@@ -396,6 +399,9 @@ jsonResult JsonUtilities::save_json_settings(char* raw_json, bool admin_authoriz
 
             fields.text("opengrill_server",             config::opengrill_server);
 
+            fields.boolean("mqtt_json", config::mqtt_json);
+            fields.text("loxone_host", config::loxone_host);
+            fields.number("loxone_udp_port", config::loxone_udp_port, 1, 65535);
             fields.text("mqtt_broker",                  config::mqtt_broker);
             fields.number("mqtt_port",                  config::mqtt_port, 1, 65535);
             fields.text("mqtt_topic",                   config::mqtt_topic);
@@ -798,6 +804,7 @@ void JsonUtilities::load_json_info(char* buffer){
                                    "cook_session", "power_saving", "auto_off"}) {
         capabilities.add(capability);
     }
+    capabilities.add("loxone"); capabilities.add("power_off"); capabilities.add("mqtt_flat");
     if(!config::admin_password.isEmpty()){ capabilities.add("ota_auth"); }
 
     serializeJson(jsondoc, buffer, config::json_buffer_size);

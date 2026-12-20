@@ -94,6 +94,9 @@ namespace config{
     WiFiClient WifiClient;
     Mqtt mqtt_client{WifiClient};
 
+    bool mqtt_json = true;
+    String loxone_host = "";
+    int loxone_udp_port = 7000;
     String mqtt_broker                  = "";
     int    mqtt_port                    = 1883;
     String mqtt_topic                   = "grilly-plus";

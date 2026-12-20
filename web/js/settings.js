@@ -2,6 +2,10 @@
 // cards (network.js, updater.js) that register through Settings.addCard.
 const Settings = (() => {
   const CARDS = [
+    { id: "loxone", title: "Loxone", fields: [
+      { key: "loxone_host", label: "Host", type: "text", placeholder: "Miniserver IP, empty = off" },
+      { key: "loxone_udp_port", label: "UDP port", type: "number", min: 1, max: 65535 },
+    ] },
     { id: "grill", title: "Grill", fields: [
       { key: "name", label: "Name", type: "text", maxlength: 32 },
       { key: "temperature_unit", label: "Unit", type: "segmented", options: [["celcius", "°C"], ["fahrenheit", "°F"]] },
@@ -29,6 +33,7 @@ const Settings = (() => {
     ] },
     { id: "mqtt", title: "MQTT", fields: [
       { key: "publish_interval_seconds", label: "MQTT / Opengrill publish interval", type: "stepper", min: 1, max: 60, suffix: () => "s" },
+      { key: "mqtt_json", label: "Publish full JSON every interval", type: "toggle" },
       { key: "mqtt_broker", label: "Broker", type: "text", placeholder: "Not used when empty" },
       { key: "mqtt_port", label: "Port", type: "number", min: 1, max: 65535 },
       { key: "mqtt_topic", label: "Topic", type: "text" },

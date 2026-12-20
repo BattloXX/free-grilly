@@ -50,6 +50,9 @@ namespace config{
     extern String opengrill_password;
 
     // Mqtt
+    extern bool mqtt_json;
+    extern String loxone_host;
+    extern int loxone_udp_port;
     extern String mqtt_broker;
     extern int    mqtt_port;
     extern String mqtt_topic;

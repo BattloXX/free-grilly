@@ -37,6 +37,7 @@
 void task_alarm(void* pvParameters);
 void task_battery(void* pvParameters);
 void task_opengrill(void* pvParameters);
+#include "Loxone.h"
 void task_mqtt(void* pvParameters);
 void task_powerbutton(void* pvParameters);
 void task_probes(void* pvParameters);
@@ -418,6 +419,7 @@ void task_mqtt(void* pvParameters) {
             }
         }
 
+        if(integration_stopping()){ integration_tick(); delay(10); continue; }
         if(mqtt_broker != "" && config::mqtt_client.connected()){
             config::mqtt_client.loop();
             config::mqtt_client.publish_requested();
@@ -440,7 +442,8 @@ void task_mqtt(void* pvParameters) {
             }
         }
 
-        delay(mqtt_broker == "" ? 1000 : 50);
+        integration_tick();
+        delay(50);
     }
 }
 
@@ -618,6 +621,7 @@ void task_powerbutton(void* pvParameters) {
                 Serial.println("Button pressed 3-10 seconds");
                 config::config_helper.save_off_reason("button");
                 power.record_off_drain();
+                announce_offline();
                 power.shutdown();
             }
             else if (millis_pressed > long_press_time) {
@@ -709,6 +713,7 @@ void task_battery(void* pvParameters) {
     AutoOff auto_off;
     uint32_t last_button = grill::last_button_ms.load();
     for (;;) {
+        if(remote_power_off_requested()){ config::config_helper.save_off_reason("remote"); power.record_off_drain(); announce_offline(); power.shutdown(); }
         bool read_ok = battery.read_battery();
         if (evaluate_off_drain && read_ok && grill::battery_remaining_mah.load() > 0) {
             power.evaluate_off_drain();
@@ -721,6 +726,7 @@ void task_battery(void* pvParameters) {
             grill::buzzer.beep(3, 300);
             config::config_helper.save_off_reason("low_battery");
             power.record_off_drain();
+            announce_offline();
             power.shutdown();
         }
 
@@ -756,6 +762,7 @@ void task_battery(void* pvParameters) {
             Serial.println("Auto-off: idle, switching off");
             config::config_helper.save_off_reason("idle");
             power.record_off_drain();
+            announce_offline();
             power.shutdown();
         }
 

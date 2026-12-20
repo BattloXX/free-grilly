@@ -80,6 +80,9 @@ void GrillConfig::load_settings(){
 
     config::mqtt_broker               = config::settings_storage.getString("mqtt_broker");
     config::mqtt_port                 = config::settings_storage.getInt("mqtt_port", 1883);
+    config::mqtt_json = config::settings_storage.getBool("mqtt_json", true);
+    config::loxone_host = config::settings_storage.getString("lox_host", "");
+    config::loxone_udp_port = config::settings_storage.getInt("lox_port", 7000);
     config::mqtt_topic                = config::settings_storage.getString("mqtt_topic", "grilly-plus");
     config::mqtt_user                 = config::settings_storage.getString("mqtt_user");
     config::mqtt_password             = config::settings_storage.getString("mqtt_password");
@@ -139,6 +142,9 @@ void GrillConfig::save_settings(){
 
         config::settings_storage.putString("mqtt_broker", config::mqtt_broker);
         config::settings_storage.putInt("mqtt_port", config::mqtt_port);
+    config::settings_storage.putBool("mqtt_json", config::mqtt_json);
+    config::settings_storage.putString("lox_host", config::loxone_host);
+    config::settings_storage.putInt("lox_port", config::loxone_udp_port);
         config::settings_storage.putString("mqtt_topic", config::mqtt_topic);
         config::settings_storage.putString("mqtt_user", config::mqtt_user);
         config::settings_storage.putString("mqtt_password", config::mqtt_password);
@@ -234,6 +240,9 @@ void GrillConfig::initialize_settings(){
 
     config::settings_storage.putString("mqtt_broker", config::mqtt_broker);
     config::settings_storage.putInt("mqtt_port", config::mqtt_port);
+    config::settings_storage.putBool("mqtt_json", config::mqtt_json);
+    config::settings_storage.putString("lox_host", config::loxone_host);
+    config::settings_storage.putInt("lox_port", config::loxone_udp_port);
     config::settings_storage.putString("mqtt_topic", config::mqtt_topic);
     config::settings_storage.putString("mqtt_user", config::mqtt_user);
     config::settings_storage.putString("mqtt_password", config::mqtt_password);
@@ -304,6 +313,7 @@ void GrillConfig::print_settings(){
     Serial.println(config::mqtt_broker);
     Serial.print("-- mqtt_port: ");
     Serial.println(config::mqtt_port);
+    Serial.printf("-- mqtt_json: %d; loxone_host: %s; loxone_udp_port: %d\n", config::mqtt_json, config::loxone_host.c_str(), config::loxone_udp_port);
     Serial.print("-- mqtt_topic: ");
     Serial.println(config::mqtt_topic);
     Serial.print("-- mqtt_user: ");
