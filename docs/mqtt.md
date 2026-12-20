@@ -67,3 +67,6 @@ Now go back to the mqtt.cool dashboard, fill in. the wildcard topic and click su
 
 
 ![mqtt client messages](screenshots/mqtt_client_messages.png "mqtt client messages")
+## Loxone flat state and commands
+
+See [Loxone integration](loxone.md) for retained `/status` (online/offline), retained `/state/#`, and plain-value `/cmd/#` topics. `mqtt_json` defaults to true and controls only periodic full grill JSON. Flat state continues when disabled.

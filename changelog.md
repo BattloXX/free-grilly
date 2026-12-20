@@ -4,6 +4,7 @@
 
 ## 26.12.20
 ### New
+- Loxone HTTP/UDP and retained MQTT flat state, MQTT commands, optional full JSON, and authenticated remote power off with offline announcements
 - Auto-off after 30 idle minutes by default, with a 60-second audible/display warning, configurable timeout and API countdown
 - Configurable MQTT/Opengrill publishing interval (default 5 seconds)
 - About rates off-state battery drain and marks measurements shorter than 12 hours

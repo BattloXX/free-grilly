@@ -11,6 +11,8 @@
 #include "JsonUtilities.h"
 #include "Mqtt.h"
 #include "SharedLock.h"
+#include "Loxone.h"
+#include <cmath>
 
 // Set this to config::json_buffer_size, cant do this dynamically
 char mqtt_json_buffer[3000];
@@ -24,6 +26,7 @@ void Mqtt::setup(String mqtt_broker, int mqtt_port){
         topic_prefix             = config::mqtt_topic + "/" + config::grill_uuid;
     }
 
+    base_topic = topic_prefix;
     Mqtt::pub_topic_grill        = topic_prefix + "/grill" ;
     Mqtt::pub_topic_settings     = topic_prefix + "/settings";
     Mqtt::pub_topic_probes       = topic_prefix + "/probes";
@@ -44,6 +47,7 @@ void Mqtt::setup(String mqtt_broker, int mqtt_port){
 }
 
 void Mqtt::publish_grill(){
+    { SharedLock lock; if(!config::mqtt_json) return; }
     config::json_handler.load_json_status(mqtt_json_buffer);
     Mqtt::publish(Mqtt::pub_topic_grill.c_str(), mqtt_json_buffer);
 }
@@ -96,6 +100,28 @@ void Mqtt::receive_callback(char* topic, byte* payload, unsigned int length){
     // A zero byte message is our own wipe of a retained message below
     if(length == 0){ return; }
 
+    if(received_topic.startsWith(base_topic+"/cmd/")) {
+        String command=received_topic.substring(base_topic.length()+5);
+        String value; for(unsigned i=0;i<length;i++) value+=(char)payload[i];
+        jsonResult result={true,""};
+        if(command=="mute") config::alarm_mute=true;
+        else if(command=="power_off" && value=="1") request_remote_power_off();
+        else if(command.startsWith("probe/") && command.length()>8 && command[6]>='1' && command[6]<='8' && command[7]=='/') {
+            int n=command[6]-'0'; String action=command.substring(8);
+            if(action=="mute") config::alarm_mute_probes.fetch_or(1<<(n-1));
+            else if(action=="target") {
+                char* end; float target=strtof(value.c_str(),&end);
+                if(end==value.c_str() || *end || !std::isfinite(target)) result={false,"Invalid target"};
+                else { JsonDocument doc; auto item=doc.add<JsonObject>(); item["probe_id"]=n; item["target_temperature"]=target;
+                    String body; serializeJson(doc,body); result=config::json_handler.save_json_probes(body.begin()); }
+            } else result={false,"Unknown command"};
+        } else result={false,"Invalid command"};
+        // Clear only the concrete retained topic. The wildcard remains subscribed;
+        // the resulting zero-length echo returns above before processing commands.
+        publish(received_topic.c_str(), nullptr, 0, true);
+        if(!result.success) publish_error(received_topic,result.message);
+        return;
+    }
     bool is_probes   = received_topic == Mqtt::sub_topic_probes;
     bool is_settings = received_topic == Mqtt::sub_topic_settings;
     bool is_mute     = received_topic == Mqtt::sub_topic_mute;
@@ -149,10 +175,10 @@ bool Mqtt::connect_once(){
     bool connected;
     if(mqtt_user != "" && mqtt_password != ""){
         Serial.println("Trying to connect to MQTT using user/pass");
-        connected = Mqtt::connect(Mqtt::client_name.c_str(), mqtt_user.c_str(), mqtt_password.c_str());
+        connected = Mqtt::connect(Mqtt::client_name.c_str(), mqtt_user.c_str(), mqtt_password.c_str(), (topic_prefix+"/status").c_str(), 0, true, "offline");
     } else {
         Serial.println("Trying to connect to MQTT without authentication");
-        connected = Mqtt::connect(Mqtt::client_name.c_str());
+        connected = Mqtt::connect(Mqtt::client_name.c_str(), (topic_prefix+"/status").c_str(), 0, true, "offline");
     }
 
     if(!connected){
@@ -166,6 +192,9 @@ bool Mqtt::connect_once(){
     Serial.print("MQTT topic prefix ");
     Serial.println(topic_prefix);
 
+    flat_state.reset();
+    publish((base_topic+"/status").c_str(), "online", true);
+    subscribe((base_topic+"/cmd/#").c_str());
     Mqtt::subscribe(Mqtt::sub_topic_settings.c_str());
     Mqtt::subscribe(Mqtt::sub_topic_probes.c_str());
     Mqtt::subscribe(Mqtt::sub_topic_mute.c_str());
@@ -181,3 +210,8 @@ bool Mqtt::connect_once(){
 
     return true;
 }
+
+void Mqtt::publish_flat(const Snapshot& s){
+    for(auto& v:flat_state.changed(s,millis())) if(!publish((base_topic+"/state/"+v.key.c_str()).c_str(),v.value.c_str(),true)) {flat_state.reset(); break;}
+}
+void Mqtt::publish_offline(){ publish((base_topic+"/status").c_str(),"offline",true); publish((base_topic+"/state/online").c_str(),"0",true); disconnect(); }

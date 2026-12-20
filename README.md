@@ -350,3 +350,5 @@ Here's how you can contribute:
     5.  Open a [Pull Request](https://github.com/bardesss/grilly-plus/pulls) against the main branch of this repository.
 
 Thank you for considering contributing to Grilly+!
+
+[Loxone integration](docs/loxone.md)

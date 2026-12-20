@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<VirtualOut Title="Grilly" Comment="" Address="http://192.168.1.50">
+  <VirtualOutCmd Title="Mute" CmdOn="/api/alarm/mute" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost="{}"/>
+  <VirtualOutCmd Title="Power off" CmdOn="/api/power/off" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost="{}"/>
+  <VirtualOutCmd Title="Probe 1 mute" CmdOn="/api/probes/1/alarm/mute" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost="{}"/>
+  <VirtualOutCmd Title="Probe 2 mute" CmdOn="/api/probes/2/alarm/mute" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost="{}"/>
+  <VirtualOutCmd Title="Probe 3 mute" CmdOn="/api/probes/3/alarm/mute" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost="{}"/>
+  <VirtualOutCmd Title="Probe 4 mute" CmdOn="/api/probes/4/alarm/mute" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost="{}"/>
+  <VirtualOutCmd Title="Probe 5 mute" CmdOn="/api/probes/5/alarm/mute" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost="{}"/>
+  <VirtualOutCmd Title="Probe 6 mute" CmdOn="/api/probes/6/alarm/mute" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost="{}"/>
+  <VirtualOutCmd Title="Probe 7 mute" CmdOn="/api/probes/7/alarm/mute" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost="{}"/>
+  <VirtualOutCmd Title="Probe 8 mute" CmdOn="/api/probes/8/alarm/mute" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost="{}"/>
+  <VirtualOutCmd Title="Probe 1 target" CmdOn="/api/probes" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost='[{"probe_id":1,"target_temperature":&lt;v&gt;}]'/>
+  <VirtualOutCmd Title="Probe 2 target" CmdOn="/api/probes" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost='[{"probe_id":2,"target_temperature":&lt;v&gt;}]'/>
+  <VirtualOutCmd Title="Probe 3 target" CmdOn="/api/probes" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost='[{"probe_id":3,"target_temperature":&lt;v&gt;}]'/>
+  <VirtualOutCmd Title="Probe 4 target" CmdOn="/api/probes" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost='[{"probe_id":4,"target_temperature":&lt;v&gt;}]'/>
+  <VirtualOutCmd Title="Probe 5 target" CmdOn="/api/probes" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost='[{"probe_id":5,"target_temperature":&lt;v&gt;}]'/>
+  <VirtualOutCmd Title="Probe 6 target" CmdOn="/api/probes" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost='[{"probe_id":6,"target_temperature":&lt;v&gt;}]'/>
+  <VirtualOutCmd Title="Probe 7 target" CmdOn="/api/probes" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost='[{"probe_id":7,"target_temperature":&lt;v&gt;}]'/>
+  <VirtualOutCmd Title="Probe 8 target" CmdOn="/api/probes" CmdOnMethod="POST" CmdOnHTTP="Content-Type: application/json" CmdOnPost='[{"probe_id":8,"target_temperature":&lt;v&gt;}]'/>
+</VirtualOut>

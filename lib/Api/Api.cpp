@@ -15,12 +15,24 @@
 #include "JsonUtilities.h"
 #include "SharedLock.h"
 #include "Web.h"
+#include "Loxone.h"
+void allow_cross_origin_read();
+String current_admin_password();
+bool is_json_request();
 
 // Set this to config::json_buffer_size, cant do this dynamically
 char api_json_buffer[3000];
 
 void setup_api_routes()
 {
+    web::webserver.on("/api/loxone", HTTP_GET, [](){ allow_cross_origin_read(); web::webserver.send(200,"text/plain",to_loxone_text(build_snapshot()).c_str()); });
+    web::webserver.on("/api/power/off", HTTP_OPTIONS, [](){ web::webserver.send(204); });
+    web::webserver.on("/api/power/off", HTTP_POST, [](){
+        if(!is_json_request()) return;
+        String pw=current_admin_password();
+        if(!pw.isEmpty() && !web::webserver.authenticate("admin",pw.c_str())) { web::webserver.send(401,"application/json","{\"error\":\"Unauthorized\"}"); return; }
+        web::webserver.send(200,"application/json","{\"success\":true}"); request_remote_power_off();
+    });
     web::webserver.on("/api/grill", HTTP_GET, get_api_grill);
     web::webserver.on("/api/events", HTTP_GET, get_api_events);
     web::webserver.on("/api/info", HTTP_GET, get_api_info);
