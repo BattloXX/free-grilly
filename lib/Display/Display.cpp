@@ -7,21 +7,20 @@
 #include <string>
 #include <iomanip>
 #include <sstream>
+#include <atomic>
 
 #include "Display.h"
 #include "Grill.h"
 #include "Probe.h"
 #include "Config.h"
 #include "Power.h"
-
-// Forward declaration for ETA helper used in draw_screen_details
-static std::string format_eta(long seconds);
+#include "SharedLock.h"
 
 
-U8G2_ST7565_64128N_F_4W_SW_SPI screen(U8G2_R2, /* clock=*/ 18, /* data=*/ 23, /* cs=*/ 5, /* dc=*/ 17, /* reset=*/ 16); 
+U8G2_ST7565_64128N_F_4W_SW_SPI screen(U8G2_R2, /* clock=*/ gpio::lcd_sck, /* data=*/ gpio::lcd_mosi, /* cs=*/ gpio::lcd_cs, /* dc=*/ gpio::lcd_dc, /* reset=*/ gpio::lcd_rst);
 bool is_critical_battery_flash          = false;
-bool is_alarm_flash                     = false;  // Phase 2: alarm blink state
-bool is_display_updating                = false;
+std::atomic<bool> is_display_updating{false};
+bool screen_initialized                 = false;
 int notification_offset                 = 0;
 int current_screen_page                 = 0;
 String current_active_name              = "";
@@ -31,6 +30,7 @@ int current_minimum_temp                = 0;
 std::string current_elapsed_time        = "";
 unsigned long millis_backlight_timeout  = 0;
 unsigned long millis_screen_timeout     = 0;
+bool          blink_phase               = false;   // flips every screen update, drives the alarm label blink
 
 static const unsigned char battery_icon[]       U8X8_PROGMEM = {0xfe,0x03,0x01,0x04,0x01,0x0c,0x01,0x0c,0x01,0x04,0xfe,0x03};
 static const unsigned char battery_charging[]   U8X8_PROGMEM = {0x3d,0xe5,0x25,0x26,0xe4,0x3c};
@@ -51,7 +51,9 @@ static const unsigned char temp_high[]          U8X8_PROGMEM = {0x44,0x04,0x88,0
 disp::disp() {}
 
 bool disp::init(void){
+    if (grill::shutting_down.load()) {return true;}
     screen.begin();
+    screen_initialized = true;
     screen.setContrast(22);
     screen.setFontMode(1);
     screen.setBitmapMode(1);
@@ -60,6 +62,7 @@ bool disp::init(void){
 }
 
 bool disp::switch_page(void){
+    if (grill::shutting_down.load()) {return true;}
     std::pair<int, std::vector<int>> connectedProbeInfo = get_connected_probes();
         
 
@@ -73,13 +76,39 @@ bool disp::switch_page(void){
 }
 
 bool disp::show_settings_page(void){
+    if (grill::shutting_down.load()) {return true;}
     current_screen_page = 10;
     screen_background_pwr(ENABLE);
     screen_pwr(ENABLE);
     return true;
 }
 
+bool disp::wake(void){
+    if (grill::shutting_down.load()) {return true;}
+    screen_background_pwr(ENABLE);
+    screen_pwr(ENABLE);
+    return true;
+}
+
+bool disp::sleep(void){
+    // Let an update that had already passed its shutdown check finish before this task changes
+    // the controller state and Power starts holding pins.
+    while (is_display_updating.load()) {
+        delay(1);
+    }
+    // shutdown() can be called by the boot gate before the screen task initialized the controller.
+    // After a deep sleep wake the controller is still asleep from the previous shutdown, so leave it.
+    if (!screen_initialized) {
+        if (esp_reset_reason() == ESP_RST_DEEPSLEEP) {return true;}
+        screen.begin();
+        screen_initialized = true;
+    }
+    screen.setPowerSave(1);
+    return true;
+}
+
 bool disp::screen_background_pwr(status_type type){
+    if (grill::shutting_down.load()) {return true;}
     switch (type) {
 	case ENABLE:
         power.setScreenBrightness(config::backlight_brightness);
@@ -93,6 +122,7 @@ bool disp::screen_background_pwr(status_type type){
 }
 
 bool disp::screen_pwr(status_type type){
+    if (grill::shutting_down.load()) {return true;}
     switch (type) {
 	case ENABLE:
         screen.setPowerSave(ENABLE);
@@ -107,34 +137,20 @@ bool disp::screen_pwr(status_type type){
 
 
 bool disp::display_update(void) {
-    if(is_display_updating) {return true;}  //* prevent mulitple simultanious display updates
-    is_display_updating = true;
-
-    // Display timeouts are governed purely by the user's explicit settings: 0 means
-    // "never" and is always respected. Power-saving does NOT blank the screen behind the
-    // user's back — it only affects the Wi-Fi radio (modem sleep / SoftAP teardown). A
-    // device left on "never" that switched its display off after a few minutes looked, to
-    // the user, like it had powered itself off; that silent override is intentionally gone.
-    int effective_backlight_to = config::backlight_timeout_minutes;
-    int effective_screen_to    = config::screen_timeout_minutes;
-
-    if (effective_backlight_to > 0 and millis_backlight_timeout + (effective_backlight_to * 60000) < millis()) {
+    if (grill::shutting_down.load()) {return true;}
+    if(is_display_updating.exchange(true)) {return true;}  //* prevent mulitple simultanious display updates
+    blink_phase = !blink_phase;
+    if (config::backlight_timeout_minutes > 0 and millis_backlight_timeout + (config::backlight_timeout_minutes * 60000) < millis()) {
         screen_background_pwr(DISABLE);
     }
-    if (effective_screen_to > 0 and millis_screen_timeout + (effective_screen_to * 60000) < millis()) {
+    if (config::screen_timeout_minutes > 0 and millis_screen_timeout + (config::screen_timeout_minutes * 60000) < millis()) {
         screen_pwr(DISABLE);
-        is_display_updating = false;
-        return true;
+        is_display_updating.store(false);
+        return true; 
     }
 
-    // Phase 2: toggle alarm flash state every display update (1 s interval → 0.5 Hz blink)
-    if (grill::alarm_active) {
-        is_alarm_flash = !is_alarm_flash;
-    } else {
-        is_alarm_flash = false;
-    }
-
-    screen.clearBuffer();
+    screen.clearBuffer(); 
+    delay(10);
     screen.drawLine(2, 7, 125, 7);
      
     // ***********************************
@@ -184,36 +200,46 @@ bool disp::display_update(void) {
     // ***********************************
     // * Volume Elements
     // ***********************************
-    if (config::beep_volume == 5)       { screen.drawXBMP(88 - notification_offset, 0, 8, 6, volume_5);}
+    if (!config::beep_enabled)          { screen.drawXBMP(88 - notification_offset, 0, 8, 6, volume_mute);}
+    else if (config::beep_volume == 5)  { screen.drawXBMP(88 - notification_offset, 0, 8, 6, volume_5);}
     else if (config::beep_volume == 4)  { screen.drawXBMP(88 - notification_offset, 0, 8, 6, volume_4);}
     else if (config::beep_volume == 3)  { screen.drawXBMP(88 - notification_offset, 0, 8, 6, volume_3);}
     else if (config::beep_volume == 2)  { screen.drawXBMP(88 - notification_offset, 0, 8, 6, volume_2);}
     else if (config::beep_volume == 1)  { screen.drawXBMP(88 - notification_offset, 0, 8, 6, volume_1);}
     else if (config::beep_volume == 0)  { screen.drawXBMP(88 - notification_offset, 0, 8, 6, volume_mute);}
     
-    if(current_screen_page == 0) {draw_screen_temp();}
-    else if (current_screen_page > 0 and current_screen_page < 9) {
-        // current_screen_page was set by switch_page() (task_powerbutton) against the probe
-        // count at press time; this runs on a 1 s timer on task_screen and re-fetches the
-        // probe list fresh. If a probe reports disconnected in between (loose contact, a
-        // transient SPI read miss), the vector can now be shorter than current_screen_page —
-        // indexing it unchecked was undefined behaviour and crashed the device. Fall back to
-        // the overview instead of indexing past the end.
-        std::pair<int, std::vector<int>> connectedProbeInfo = get_connected_probes();
-        if (current_screen_page > connectedProbeInfo.first) {
-            current_screen_page = 0;
-            draw_screen_temp();
-        } else {
+    // A details page for a probe that was unplugged since the page was selected no longer exists,
+    // fall back to the overview instead of reading past the end of the connected probes
+    std::pair<int, std::vector<int>> connectedProbeInfo = get_connected_probes();
+    if (current_screen_page > 0 and current_screen_page < 9 and current_screen_page > (int)connectedProbeInfo.second.size()) {
+        current_screen_page = 0;
+    }
+
+    {
+        // The pages read probe names, the temperature unit and the grill/wifi/ap Strings. Only drawing
+        // into the buffer is locked, sending it to the screen is slow.
+        SharedLock lock;
+        if(current_screen_page == 0) {draw_screen_temp();}
+        else if (current_screen_page > 0 and current_screen_page < 9) {
             screen.setFont(u8g2_font_4x6_tr);
             screen.drawStr(2, 6, "Details");
             draw_screen_details(connectedProbeInfo.second[current_screen_page-1]);
         }
+        else if (current_screen_page == 10) {draw_screen_info();}
+        else {current_screen_page = 0;}
     }
-    else if (current_screen_page == 10) {draw_screen_info();}
-    else {current_screen_page = 0;}
 
+    if (grill::auto_off_warning.load()) {
+        screen.setDrawColor(0);
+        screen.drawBox(0, 9, 128, 12);
+        screen.setDrawColor(1);
+        screen.setFont(u8g2_font_5x8_tr);
+        char warning[32];
+        snprintf(warning, sizeof(warning), "Auto-off in %lds", (long)grill::auto_off_in_seconds.load());
+        screen.drawStr(15, 18, warning);
+    }
     screen.sendBuffer();
-    is_display_updating = false;
+    is_display_updating.store(false);
 	return true; 
 }
 
@@ -259,6 +285,7 @@ bool disp::draw_screen_temp(void){
             screen.drawStr(2, y_offset, "P :");
             screen.setCursor(7, y_offset); screen.print(connectedProbeInfo.second[i]);
             screen.setCursor(18, y_offset); screen.print(current_active_name);
+            blink_label(connectedProbeInfo.second[i], 0, y_offset - 8, 19 + screen.getStrWidth(current_active_name.c_str()), 10);
 
             // status text
             screen.setCursor(88, y_offset); screen.printf(current_elapsed_time.c_str());
@@ -318,6 +345,7 @@ bool disp::draw_screen_temp(void){
                 screen.setFont(u8g2_font_profont10_tr); 
                 screen.drawStr(x_offset, y_offset, "P :");
                 screen.setCursor(x_offset + 5, y_offset); screen.print(connectedProbeInfo.second[i]);
+                blink_label(connectedProbeInfo.second[i], x_offset - 1, y_offset - 8, 13, 10);
 
                 if (current_minimum_temp <= 0 and current_target_temp > 0 and current_active_temp > current_target_temp){
                     screen.drawStr(x_offset+16, y_offset, "READY");
@@ -362,27 +390,33 @@ bool disp::draw_screen_temp(void){
         screen.drawStr(67, 33, "6:");
         screen.drawStr(67, 46, "7:");
         screen.drawStr(67, 59, "8:");
+        for (int i = 0; i < 8; i++) {
+            blink_label(i + 1, i < 4 ? 1 : 66, 12 + (i % 4) * 13, 11, 10);
+        }
 
-        // Probe values
+        // Probe values in the configured unit, disconnected probes show "-"
         screen.setFont(u8g2_font_profont12_tr);
-        screen.setCursor(15, 21); screen.print(grill::probe_1.celcius);
-        screen.setCursor(15, 34); screen.print(grill::probe_2.celcius);
-        screen.setCursor(15, 47); screen.print(grill::probe_3.celcius);
-        screen.setCursor(15, 60); screen.print(grill::probe_4.celcius);
-        screen.setCursor(80, 21); screen.print(grill::probe_5.celcius);
-        screen.setCursor(80, 34); screen.print(grill::probe_6.celcius);
-        screen.setCursor(80, 47); screen.print(grill::probe_7.celcius);
-        screen.setCursor(80, 60); screen.print(grill::probe_8.celcius);
+        {
+            Probe* probes[] = {&grill::probe_1, &grill::probe_2, &grill::probe_3, &grill::probe_4,
+                               &grill::probe_5, &grill::probe_6, &grill::probe_7, &grill::probe_8};
 
-        // Thermometer
-        if(grill::probe_1.target_temperature > 0) { draw_thermometer(54,11, grill::probe_1.celcius,grill::probe_1.target_temperature); }
-        if(grill::probe_2.target_temperature > 0) { draw_thermometer(54,24, grill::probe_2.celcius,grill::probe_2.target_temperature); }
-        if(grill::probe_3.target_temperature > 0) { draw_thermometer(54,37, grill::probe_3.celcius,grill::probe_3.target_temperature); }
-        if(grill::probe_4.target_temperature > 0) { draw_thermometer(54,50, grill::probe_4.celcius,grill::probe_4.target_temperature); }
-        if(grill::probe_5.target_temperature > 0) { draw_thermometer(119,11,grill::probe_5.celcius,grill::probe_5.target_temperature); }
-        if(grill::probe_6.target_temperature > 0) { draw_thermometer(119,24,grill::probe_6.celcius,grill::probe_6.target_temperature); }
-        if(grill::probe_7.target_temperature > 0) { draw_thermometer(119,37,grill::probe_7.celcius,grill::probe_7.target_temperature); }
-        if(grill::probe_8.target_temperature > 0) { draw_thermometer(119,50,grill::probe_8.celcius,grill::probe_8.target_temperature); }
+            for (int i = 0; i < 8; i++) {
+                int y = 21 + (i % 4) * 13;
+                screen.setCursor(i < 4 ? 15 : 80, y);
+
+                if (!probes[i]->connected) {
+                    screen.print("-");
+                    continue;
+                }
+
+                screen.print(get_temp(i + 1));
+
+                // Thermometer
+                if (probes[i]->target_temperature > 0) {
+                    draw_thermometer(i < 4 ? 54 : 119, y - 10, get_temp(i + 1), probes[i]->target_temperature);
+                }
+            }
+        }
         break;
         }
 
@@ -398,33 +432,25 @@ bool disp::draw_screen_details(int connectedProbe){
     current_target_temp = get_target_temp(connectedProbe);
     current_elapsed_time = get_connection_time(connectedProbe);
 
-    // Phase 2: alarm blinking — invert probe label when in alarm
-    bool probe_alarm = get_alarm(connectedProbe);
-
     // probe name
     screen.setFont(u8g2_font_profont12_tr);
-    if (probe_alarm && is_alarm_flash) {
-        screen.setDrawColor(2);
-        screen.drawBox(0, 12, 128, 9);
-        screen.setDrawColor(1);
-    }
     screen.drawStr(3, 20, "P :");
     screen.setCursor(9, 20); screen.print(connectedProbe);
     screen.setCursor(22, 20); screen.print(current_active_name);
+    blink_label(connectedProbe, 1, 10, 23 + screen.getStrWidth(current_active_name.c_str()), 12);
+    
+    // probe temp 
+    screen.setFont(u8g2_font_profont29_tr); 
+    screen.setCursor(3, 42); screen.printf("%.1f", current_active_temp);      
 
-    // probe temp
-    screen.setFont(u8g2_font_profont29_tr);
-    screen.setCursor(3, 42); screen.printf("%.1f", current_active_temp);
-
-    // status text: elapsed time on line 1
-    screen.setFont(u8g2_font_profont10_tr);
+    // status text
+    screen.setFont(u8g2_font_profont10_tr); 
     screen.setCursor(3, 53); screen.printf(current_elapsed_time.c_str());
-
-    // Phase 2: ETA on line 2 (replaces old STATUS 2 placeholder)
-    long eta_s = get_eta_seconds(connectedProbe);
-    if (eta_s >= 0) {
-        std::string eta_str = format_eta(eta_s);
-        screen.setCursor(3, 62); screen.printf(eta_str.c_str());
+    // Time until the target, rounded up to whole minutes
+    int32_t eta = get_eta(connectedProbe);
+    if (eta >= 0) {
+        int minutes = (eta + 59) / 60;
+        screen.setCursor(3, 62); screen.printf("in %d:%02d", minutes / 60, minutes % 60);
     }
 
     if (current_minimum_temp <= 0 and current_target_temp > 0 and current_active_temp > current_target_temp){
@@ -462,24 +488,23 @@ bool disp::draw_screen_info(void){
 
     screen.setFont(u8g2_font_4x6_tr);
     // Grill info
-    screen.drawStr(10, 15, "NAME:");
-    screen.setCursor(33, 15); screen.print(config::grill_name);
-    screen.drawStr(18, 22, "FW: ");
-    screen.setCursor(33, 22); screen.print(config::grill_firmware_version);
-    // Phase 5: mDNS hostname
-    screen.drawStr(2, 30, "mDNS:");
-    // Trim "free-grilly-" prefix so it fits: show only the short UUID part
-    String mdns_short = config::mdns_hostname;
-    if (mdns_short.startsWith("free-grilly-")) mdns_short = mdns_short.substring(12);
-    screen.setCursor(30, 30); screen.print(mdns_short + ".local");
-    // Wifi STA info
-    screen.drawStr(10, 39, "SSID:");
-    screen.setCursor(33, 39); screen.print(config::wifi_ssid);
-    screen.drawStr(18, 47, "IP: ");
-    screen.setCursor(33, 47); screen.print(config::wifi_ip);
-    // local AP info
-    screen.drawStr(2, 56, "L-SSID:");
-    screen.setCursor(33, 56); screen.print(config::local_ap_ssid);
+    screen.drawStr(10, 14, "NAME:");
+    screen.setCursor(33, 14); screen.print(config::grill_name);
+    screen.drawStr(18, 21, "FW: ");
+    screen.setCursor(33, 21); screen.print(config::grill_firmware_version);
+    // mDNS hostname, without ".local" (20 chars x 4px fits); also shown on the About page
+    screen.drawStr(10, 28, "HOST:");
+    screen.setCursor(33, 28); screen.print(grill::hostname);
+    // AP info
+    screen.drawStr(10, 35, "SSID:");
+    screen.setCursor(33, 35); screen.print(config::wifi_ssid);
+    screen.drawStr(18, 42, "IP: ");
+    screen.setCursor(33, 42); screen.print(grill::wifi_ip);
+    // local AP info, the password is shown so a generated one can be read off the device
+    screen.drawStr(2, 49, "L-SSID:");
+    screen.setCursor(33, 49); screen.print(config::local_ap_ssid);
+    screen.drawStr(10, 56, "L-PW: ");
+    screen.setCursor(33, 56); screen.print(config::local_ap_password.isEmpty() ? String("(open)") : config::local_ap_password);
     screen.drawStr(10, 63, "L-IP: ");
     screen.setCursor(33, 63); screen.print(config::local_ap_ip);
 
@@ -613,6 +638,29 @@ std::string disp::get_connection_time(int connectedProbe) {
 }
 
 
+int32_t disp::get_eta(int connectedProbe) {
+    switch (connectedProbe) {
+        case 1: return grill::probe_1.eta_seconds;
+        case 2: return grill::probe_2.eta_seconds;
+        case 3: return grill::probe_3.eta_seconds;
+        case 4: return grill::probe_4.eta_seconds;
+        case 5: return grill::probe_5.eta_seconds;
+        case 6: return grill::probe_6.eta_seconds;
+        case 7: return grill::probe_7.eta_seconds;
+        case 8: return grill::probe_8.eta_seconds;
+        default: return -1;
+    }
+}
+
+void disp::blink_label(int connectedProbe, int x, int y, int width, int height) {
+    // alarm_probes has bit (n-1) set for probe n while its alarm sounds, cleared when muted
+    bool alarming = connectedProbe >= 1 && connectedProbe <= 8 && (grill::alarm_probes & (1 << (connectedProbe - 1)));
+    if (!alarming || !blink_phase) { return; }
+    screen.setDrawColor(2);
+    screen.drawBox(x, y, width, height);
+    screen.setDrawColor(1);
+}
+
 float disp::get_temp(int connectedProbe) {
     float temp = 0;
     if(config::temperature_unit == "celcius"){
@@ -693,43 +741,6 @@ std::pair<int, std::vector<int>> disp::get_connected_probes(void) {
     if(grill::probe_7.connected) { connectedProbes.push_back(7); connectedCount++; }
     if(grill::probe_8.connected) { connectedProbes.push_back(8); connectedCount++; }
     return {connectedCount, connectedProbes};
-}
-
-bool disp::get_alarm(int connectedProbe) {
-    switch (connectedProbe) {
-        case 1: return grill::probe_1.alarm;
-        case 2: return grill::probe_2.alarm;
-        case 3: return grill::probe_3.alarm;
-        case 4: return grill::probe_4.alarm;
-        case 5: return grill::probe_5.alarm;
-        case 6: return grill::probe_6.alarm;
-        case 7: return grill::probe_7.alarm;
-        case 8: return grill::probe_8.alarm;
-        default: return false;
-    }
-}
-
-long disp::get_eta_seconds(int connectedProbe) {
-    switch (connectedProbe) {
-        case 1: return grill::probe_1.seconds_to_target();
-        case 2: return grill::probe_2.seconds_to_target();
-        case 3: return grill::probe_3.seconds_to_target();
-        case 4: return grill::probe_4.seconds_to_target();
-        case 5: return grill::probe_5.seconds_to_target();
-        case 6: return grill::probe_6.seconds_to_target();
-        case 7: return grill::probe_7.seconds_to_target();
-        case 8: return grill::probe_8.seconds_to_target();
-        default: return -1;
-    }
-}
-
-// Phase 2: format seconds into "in H:MM" string for the LCD
-static std::string format_eta(long seconds) {
-    std::ostringstream oss;
-    int h = seconds / 3600;
-    int m = (seconds % 3600) / 60;
-    oss << "in " << h << ":" << std::setfill('0') << std::setw(2) << m;
-    return oss.str();
 }
 
 disp display;

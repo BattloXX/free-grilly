@@ -1,5 +1,10 @@
 #pragma once
 
+#include <Arduino.h>
+#include <atomic>
+#include "History.h"
+#include "CookSession.h"
+
 class Probe;
 class Buzzer;
 
@@ -7,16 +12,54 @@ namespace grill {
 
     // Battery
     extern int battery_percentage;
+    extern std::atomic<uint32_t> last_button_ms;
+    extern std::atomic<bool> auto_off_warning;
+    extern std::atomic<int32_t> auto_off_in_seconds;
     extern bool battery_charging;
+    // Cell voltage in millivolts, read alongside the percentage. 0 = unknown (fuel gauge read failed).
     extern int battery_millivolts;
+    // Latest remaining-capacity read, -1 when unavailable. Atomic for the power-button task.
+    extern std::atomic<int> battery_remaining_mah;
 
     // Buzzer
     extern Buzzer buzzer;
+    // True while an alarm is actively beeping, written only by task_alarm
+    extern volatile bool alarm_sounding;
+    // Bitmask of probes that caused the current alarm, bit (n-1) for probe n. Written only by
+    // task_alarm, cleared with alarm_sounding once the alarm is finished or muted.
+    extern volatile uint8_t alarm_probes;
 
     // Wifi
     extern bool wifi_connected;
+    // Current ip, config::wifi_ip is the static ip setting. A fixed buffer instead of a String: it is
+    // written by the wifi event task and read by others without a lock, a String could be freed mid-read.
+    extern char wifi_ip[16];
     extern int wifi_signal;
     extern bool internet_connectivity;
+    // "grilly-plus-" + first 8 hex chars of config::grill_uuid, computed once at boot (Settings.h)
+    // after load_settings and before WiFi starts. Read-only after that, so no lock is needed.
+    extern char hostname[32];
+
+    // Diagnostics
+    // Short stable code for esp_reset_reason(), set once at boot from a string literal so the
+    // pointer stays valid for the life of the program. See main.cpp setup().
+    extern const char* last_reset_reason;
+    // Reason the device was last switched off deliberately, loaded from NVS at boot and kept until
+    // the next deliberate off. "" = unknown. See GrillConfig::save_off_reason.
+    extern char last_off_reason[16];
+    // Set before preparing the pins for deep sleep, so other tasks leave the display alone.
+    extern std::atomic<bool> shutting_down;
+    // Retained across deep sleep; reset on a real power-on reset.
+    extern uint32_t sleep_wakes;
+    extern uint32_t sleep_wakes_ignored;
+    extern uint32_t off_drain_magic;
+    extern uint16_t capacity_off_mah;
+    extern int64_t time_off;
+    extern uint32_t sleep_wakes_ignored_at_off;
+    extern int32_t off_drain_ua;
+    extern uint32_t off_seconds;
+    extern int32_t off_capacity_drop_mah;
+    extern uint32_t off_wakes_ignored;
 
     extern Probe probe_1;
     extern Probe probe_2;
@@ -27,7 +70,8 @@ namespace grill {
     extern Probe probe_7;
     extern Probe probe_8;
 
-    // Global alarm flag: true when at least one probe is in alarm state
-    extern bool alarm_active;
-
+    // Temperature history per probe, index = probe_id - 1. Written by the probes task, read by the
+    // webserver and mqtt tasks, so only touch it under the SharedLock.
+    extern history::ProbeHistory probe_history[8];
+    extern history::CookSession cook_session;
 }

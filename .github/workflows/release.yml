@@ -53,6 +53,11 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Set up Node (web app build)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Install build dependencies
         run: pip install platformio esptool
 
@@ -109,8 +114,8 @@ jobs:
         run: |
           VER="${{ steps.version.outputs.version }}"
           mkdir -p dist
-          cp .pio/build/esp32dev/firmware.bin "dist/free-grilly-${VER}-ota.bin"
-          echo "OTA binary: dist/free-grilly-${VER}-ota.bin"
+          cp .pio/build/esp32dev/firmware.bin "dist/grilly-plus-${VER}-ota.bin"
+          echo "OTA binary: dist/grilly-plus-${VER}-ota.bin"
 
       # -----------------------------------------------------------------------
       # 9. Build full-flash binary (bootloader + partitions + boot_app0 + firmware)
@@ -126,14 +131,14 @@ jobs:
           fi
           echo "Using boot_app0: ${BOOT_APP0}"
           esptool.py --chip esp32 merge-bin \
-            --output "dist/free-grilly-${VER}-full.bin" \
+            --output "dist/grilly-plus-${VER}-full.bin" \
             --flash-mode dio \
             --flash-size 4MB \
             0x1000  .pio/build/esp32dev/bootloader.bin \
             0x8000  .pio/build/esp32dev/partitions.bin \
             0xe000  "${BOOT_APP0}" \
             0x10000 .pio/build/esp32dev/firmware.bin
-          echo "Full binary: dist/free-grilly-${VER}-full.bin"
+          echo "Full binary: dist/grilly-plus-${VER}-full.bin"
           ls -lh dist/
 
       # -----------------------------------------------------------------------
@@ -143,30 +148,29 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: "Free Grilly ${{ steps.version.outputs.version }}"
+          name: "Grilly+ ${{ steps.version.outputs.version }}"
           body: |
-            ## Free Grilly ${{ steps.version.outputs.version }}
+            ## Grilly+ ${{ steps.version.outputs.version }}
 
             ### Release assets
             | File | Description |
             |------|-------------|
-            | `*-ota.bin`  | OTA update — upload via the web UI at `http://<device-ip>/update` |
+            | `*-ota.bin`  | OTA update — Settings > Firmware updates in the web UI, or the app |
             | `*-full.bin` | Full flash — use esptool: `esptool.py --chip esp32 write_flash 0x0 *-full.bin` |
 
             ### Flashing
             **OTA (recommended):**
-            1. Open `http://<your-grilly-ip>/update` in a browser
-            2. Upload the `*-ota.bin` file
+            Open the web UI, Settings > Firmware updates, and upload the `*-ota.bin` file (the app offers it automatically).
 
             **Full flash (fresh install / recovery):**
             ```bash
-            esptool.py --chip esp32 --port /dev/ttyUSB0 write_flash 0x0 free-grilly-${{ steps.version.outputs.version }}-full.bin
+            esptool.py --chip esp32 --port /dev/ttyUSB0 write_flash 0x0 grilly-plus-${{ steps.version.outputs.version }}-full.bin
             ```
 
-            See [CHANGELOG](CHANGELOG.md) for details.
+            See [changelog.md](changelog.md) for details.
           files: |
-            dist/free-grilly-${{ steps.version.outputs.version }}-ota.bin
-            dist/free-grilly-${{ steps.version.outputs.version }}-full.bin
+            dist/grilly-plus-${{ steps.version.outputs.version }}-ota.bin
+            dist/grilly-plus-${{ steps.version.outputs.version }}-full.bin
           draft: false
           prerelease: false
         env:

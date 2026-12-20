@@ -71,3 +71,13 @@ $RECYCLE.BIN/
 # Windows shortcuts
 *.lnk
 
+
+# Local specs and plans (not tracked)
+docs/specs/
+docs/plans/
+
+# Python caches
+__pycache__/
+
+# Generated from web/ by tools/build_web.py
+lib/Website/WebApp.h

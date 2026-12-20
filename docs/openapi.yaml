@@ -1,19 +1,19 @@
 openapi: '3.1.1'
 info:
-  title: Free-Grilly
-  version: '25.6.28'
-  description: The local Free-Grilly api
+  title: Grilly+
+  version: '25.3.27'
+  description: The local Grilly+ api
 
 externalDocs:
-  url: https://github.com/epiecs/free-grilly
+  url: https://github.com/bardesss/grilly-plus
   description: Git repository
 
 servers:
-  - url: http://{free-grilly-ip}/api
+  - url: http://{grilly-plus-ip}/api
     variables:
-      free-grilly-ip:
+      grilly-plus-ip:
         default: 192.168.200.10
-        description: Your Free-Grilly ip address
+        description: Your Grilly+ ip address
 
 tags:
   - name: grill
@@ -22,12 +22,15 @@ tags:
     description: Detailed probe data and settings
   - name: settings
     description: Settings management
-  - name: alarm
-    description: Alarm status and mute control
   - name: utility
     description: Utility api calls
 
 components:
+  securitySchemes:
+    basicAuth:
+      type: http
+      scheme: basic
+      description: Username "admin" with the configured admin_password. Only checked when an admin password is set.
   responses:
     '400':
       description: Malformatted body
@@ -48,7 +51,7 @@ components:
       properties:
         name:
           type: string
-          example: Free-Grilly
+          example: Grilly+
           description: The chosen grill name
         unique_id:
           type: string
@@ -59,6 +62,12 @@ components:
           type: string
           example: 25.03.01
           description: The current firmware version in CalVer
+        hostname:
+          type: string
+          example: grilly-plus-43c62ed2.local
+          description: >-
+            The grill's mDNS address, reachable from apps and browsers that support .local names.
+            Built from the first 8 hex characters of unique_id and fixed for the life of the device.
         battery_percentage:
           type: integer
           example: 95
@@ -69,24 +78,93 @@ components:
           description: If the battery is charging
         battery_millivolts:
           type: integer
-          example: 3980
-          description: Measured cell voltage in mV (diagnostics; independent of the gauge SoC %)
-        last_off_reason:
-          type: string
-          example: button
-          description: >
-            Why the device last powered off, persisted across the shutdown. One of
-            "button" (2-10 s button press), "low_battery" (protective cutoff),
-            "boot_gate" (woken but the button was not held long enough to confirm power-on),
-            or empty if never recorded. Diagnostics for unexpected self-power-offs.
+          example: 3950
+          description: The battery cell voltage in millivolts. 0 when the fuel gauge could not be read.
         last_reset_reason:
           type: string
-          example: brownout
-          description: >
-            The ESP32 reset reason at the last boot (esp_reset_reason): e.g. "poweron",
-            "deepsleep", "brownout", "panic", "int_wdt", "task_wdt", "sw", "unknown".
-            An unexpected value (brownout/panic/wdt) after the device recovered on its own
-            explains an apparent self-power-off.
+          example: software
+          description: >-
+            Why the device last (re)started, read from esp_reset_reason() once at boot.
+          enum:
+            - power_on
+            - software
+            - panic
+            - interrupt_watchdog
+            - task_watchdog
+            - watchdog
+            - deep_sleep_wake
+            - brownout
+            - external
+            - unknown
+        last_off_reason:
+          type: string
+          example: update
+          description: >-
+            Why the device was last switched off or restarted deliberately, persisted across the
+            power-off. Empty string when unknown, for example after the very first boot.
+          enum:
+            - button
+            - factory_reset
+            - update
+            - low_battery
+            - idle
+            - ""
+        sleep_wakes:
+          type: integer
+          readOnly: true
+          example: 3
+          description: Deep-sleep wakes since the last power-on reset, including wakes handled by the wake stub.
+        sleep_wakes_ignored:
+          type: integer
+          readOnly: true
+          example: 1
+          description: Deep-sleep wakes that returned to sleep because the device was not turned on, including wakes handled by the wake stub.
+        off_drain_ua:
+          type: integer
+          readOnly: true
+          example: 3200
+          description: >-
+            Estimated average current while switched off, in microamps. -1 when unknown or invalid
+            (less than one hour off, over 400 days, charging now, or capacity increased while off).
+            Evaluated on an accepted deep-sleep wake and persisted across restarts and updates.
+        auto_off_in_seconds:
+          type: integer
+          description: Seconds until idle shutdown including warning; -1 when disabled.
+          example: 1800
+        off_hours:
+          type: number
+          readOnly: true
+          example: 18.5
+          description: Last measured off duration in hours, rounded to one decimal, even if drain is invalid.
+        off_capacity_drop_mah:
+          type: integer
+          readOnly: true
+          example: 59
+          description: Remaining-capacity decrease during the last off interval in mAh; negative if capacity increased.
+        off_wakes_ignored:
+          type: integer
+          readOnly: true
+          example: 1
+          description: Ignored deep-sleep wakes during the last measured off interval.
+        battery_remaining_mah:
+          type: integer
+          readOnly: true
+          example: 1541
+          description: Latest fuel-gauge RemainingCapacity in mAh; -1 when the read is unavailable.
+        uptime_seconds:
+          type: integer
+          readOnly: true
+          example: 18720
+          description: Seconds since this firmware booted.
+        cook_session:
+          type: object
+          readOnly: true
+          description: Present after the first history sample of a cook, until reboot.
+          properties:
+            id:
+              type: string
+              example: c-1a2b3c4d-0001
+              description: Boot-unique cook identifier, incremented when all histories become empty and data returns.
         wifi_connected:
           type: boolean
           example: true
@@ -103,6 +181,14 @@ components:
           type: string
           example: 192.168.0.10
           description: The wifi ip when connected to your network
+        local_ap_ssid:
+          type: string
+          example: GrillyPlus_A1B2C3
+          description: The name of the grill's own hotspot, which is always on
+        local_ap_ip:
+          type: string
+          example: 192.168.200.10
+          description: The grill's address on its own hotspot
         temperature_unit:
           type: string
           description: The temperature_unit that is used
@@ -111,18 +197,10 @@ components:
           enum:
             - celcius
             - fahrenheit
-        alarm_active:
+        alarm_sounding:
           type: boolean
           example: false
-          description: >
-            True when at least one probe has triggered its alarm
-            (reached target temperature or left the allowed temperature range).
-        mdns_hostname:
-          type: string
-          example: free-grilly-a1b2c3d4
-          description: >
-            The mDNS hostname (without .local suffix). The device is reachable
-            at http://<mdns_hostname>.local on the local network.
+          description: True while a probe alarm is actively beeping. Mute it with POST /alarm/mute or over MQTT.
         probes:
           type: array
           minItems: 8
@@ -148,7 +226,7 @@ components:
                   - "number"
                   - "null"
                 format: float
-                description: The minimum temperature in Celcius/Fahrenheit according to the settings. Used for temperature ranges.
+                description: The minimum temperature in Celcius/Fahrenheit according to the settings. Used for temperature ranges. Above 0 the probe is in range mode and alarms when the temperature leaves minimum..target. 0 or below means target mode, which alarms once when the target is reached.
                 examples:
                   - 30.00
                   - 25.5
@@ -164,28 +242,27 @@ components:
               connected:
                 type: boolean
                 description: Is the probe connected
+              connected_seconds:
+                type: integer
+                description: Seconds since the probe was connected, 0 when it is not connected
               alarm:
                 type: boolean
-                example: false
-                description: >
-                  True when this probe has triggered its alarm (temperature reached
-                  target or left the allowed range). Mute via POST /alarm/mute.
+                description: True while this probe is one of the causes of a sounding alarm_sounding
               eta_seconds:
                 type: integer
-                example: 840
-                description: >
-                  Estimated seconds until the target temperature is reached
-                  (linear regression over recent samples). -1 = unknown or
-                  temperature is falling. 0 = target already reached.
+                readOnly: true
+                description: >-
+                  Seconds until the target temperature at the current rate. -1 when unknown: not in
+                  target mode, not rising by at least 0.05 °C per minute, less than 3 minutes of
+                  readings, target reached, or more than 24 hours away.
             example:
               probe_id: 1
               name: Ambient Probe
               temperature: 23.71832
               minimum_temperature: null
-              target_temperature: 90.0
+              target_temperature: 23.71832
               connected: true
-              alarm: false
-              eta_seconds: 840
+              eta_seconds: -1
 
     Probe:
       type: object
@@ -225,7 +302,7 @@ components:
             - "number"
             - "null"
           format: float
-          description: The minimum temperature in Celcius/Fahrenheit according to the settings. Used for temperature ranges.
+          description: The minimum temperature in Celcius/Fahrenheit according to the settings. Used for temperature ranges. Above 0 the probe is in range mode and alarms when the temperature leaves minimum..target. 0 or below means target mode, which alarms once when the target is reached.
           default: 0
           examples:
             - 25.50
@@ -284,7 +361,72 @@ components:
             - null
           default: 4250
           description: The reference beta coefficient value from the spec sheet - only used with type CUSTOM
+        offset_celcius:
+          type:
+            - "number"
+            - "null"
+          format: float
+          example: 1.5
+          default: 0
+          minimum: -10.0
+          maximum: 10.0
+          description: User calibration offset in Celcius, added to a valid reading before it is converted to the settings' temperature unit.
+        eta_seconds:
+          type: integer
+          readOnly: true
+          description: >-
+            Seconds until the target temperature at the current rate. -1 when unknown: not in
+            target mode, not rising by at least 0.05 °C per minute, less than 3 minutes of
+            readings, target reached, or more than 24 hours away.
 
+    History:
+      type: object
+      properties:
+        probes:
+          type: array
+          description: One entry per connected probe (empty when the requested probe isn't connected).
+          items:
+            type: object
+            properties:
+              probe_id:
+                type: integer
+                description: The number of the probe
+              coarse:
+                $ref: '#/components/schemas/HistoryTier'
+              fine:
+                allOf:
+                  - $ref: '#/components/schemas/HistoryTier'
+                description: Only present when the request has a `probe` query parameter.
+      example:
+        probes:
+          - probe_id: 1
+            coarse:
+              interval: 60
+              age: 35
+              values: [712, 715, null, 720]
+            fine:
+              interval: 10
+              age: 3
+              values: [718, 719, 720]
+
+    HistoryTier:
+      type: object
+      properties:
+        interval:
+          type: integer
+          description: Seconds between values
+        age:
+          type: integer
+          description: >-
+            Seconds since the newest value was taken. 0 when `values` is empty. Value i was taken
+            `age + (n-1-i) * interval` seconds ago, where n is the number of values.
+        values:
+          type: array
+          description: Tenths of a degree Celsius, oldest first. `null` marks a gap where the probe was unplugged.
+          items:
+            type:
+              - integer
+              - "null"
 
     Wifinetwork:
       type: object
@@ -318,7 +460,7 @@ components:
       properties:
         name:
           type: string
-          example: Free-Grilly
+          example: Grilly+
           description: The chosen grill name
         unique_id:
           type: string
@@ -365,7 +507,8 @@ components:
           description: How many minutes before the screen turns off automatically. 0 disables the timeout.
         backlight_timeout_minutes:
           type: integer
-          example: 0
+          default: 2
+          example: 2
           description: How many minutes before the backlight turns off automatically. 0 disables the timeout.
         backlight_brightness:
           type: integer
@@ -374,43 +517,72 @@ components:
           default: 5
           minimum: 0
           maximum: 5
+        auto_off_minutes:
+          type: integer
+          default: 30
+          minimum: 0
+          maximum: 1440
+          description: Idle timeout in minutes; 0 disables auto-off. A 60-second warning follows.
+        publish_interval_seconds:
+          type: integer
+          default: 5
+          minimum: 1
+          maximum: 60
+          description: Publish interval for MQTT and Opengrill.
         power_saving:
           type: boolean
-          description: >
-            Battery power-saving mode. When true ("max battery"): WiFi modem-sleep
-            (standard, stays reachable), the setup SoftAP is stopped once the home
-            network is joined, and slower probe polling. TX power stays at full and the
-            display is NOT forced off (display timeouts are user-controlled). When false
-            ("always reachable", the default): radio stays fully awake and the SoftAP
-            keeps running.
-          example: false
-          default: false
+          description: Saves battery by using Wi-Fi modem sleep, stopping the setup hotspot while connected, and polling probes less often.
+          default: true
         opengrill_server:
           type: string
           example: "opengrill.test.com"
         mqtt_broker:
           type: string
           example: "broker.test.com"
+        mqtt_json:
+          type: boolean
+          default: true
+        loxone_host:
+          type: string
+          default: ""
+        loxone_udp_port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          default: 7000
         mqtt_port:
           type: integer
           example: 1883
         mqtt_topic:
           type: string
-          example: "free-grilly"
+          example: "grilly-plus"
         mqtt_user:
           type: string
           example: ""
         mqtt_password:
           type: string
-          example: ""
+          writeOnly: true
+          example: "********"
+          description: The mqtt password. Write-only, never returned. Leave it out to keep the saved password, send "" to remove it.
+        mqtt_password_set:
+          type: boolean
+          readOnly: true
+          example: true
+          description: Whether a mqtt password is saved.
         wifi_ssid:
           type: string
           example: my-home-wifi
           description: The name of the wifi network that the grill is connected to
         wifi_password:
           type: string
+          writeOnly: true
           example: "********"
-          description: The wifi password.
+          description: The wifi password. Write-only, never returned. Leave it out to keep the saved password, send "" to remove it.
+        wifi_password_set:
+          type: boolean
+          readOnly: true
+          example: true
+          description: Whether a wifi password is saved.
         wifi_ip:
           type: string
           example: 192.168.0.10
@@ -429,12 +601,28 @@ components:
           description: The wifi dns
         local_ap_ssid:
           type: string
-          example: FreeGrilly
+          example: GrillyPlus
           description: The name of the grill's local wifi network
         local_ap_password:
           type: string
+          writeOnly: true
           example: "********"
-          description: The local wifi password
+          description: The local wifi password. Write-only, never returned. Leave it out to keep the saved password, send "" to remove it.
+        local_ap_password_set:
+          type: boolean
+          readOnly: true
+          example: true
+          description: Whether a local wifi password is saved.
+        admin_password:
+          type: string
+          writeOnly: true
+          example: "********"
+          description: Password for firmware updates on /api/update (username admin). Firmware updates are open to anyone while it is empty. Write-only, never returned. Leave it out to keep the saved password, send "" to remove it. While one is set, changing or removing it needs the current one as HTTP Basic auth (username admin), otherwise the whole request is rejected with 401. It can't be changed over MQTT.
+        admin_password_set:
+          type: boolean
+          readOnly: true
+          example: false
+          description: Whether an admin password is saved.
         local_ap_ip:
           type: string
           example: 192.168.200.10
@@ -449,6 +637,38 @@ components:
           description: The local wifi gateway
 
 paths:
+  /api/loxone:
+    get:
+      summary: Flat Loxone state in the configured temperature unit
+      responses:
+        '200':
+          description: Newline separated key=value pairs
+          content:
+            text/plain:
+              schema:
+                type: string
+  /api/power/off:
+    post:
+      summary: Request shutdown (Basic admin authentication when password is set)
+      security:
+        - {}
+        - basicAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Shutdown requested
+        '401':
+          description: Admin authentication required
+        '415':
+          description: Requires application/json
+    options:
+      responses:
+        '204':
+          description: Preflight without write CORS permission
   /grill:
     get:
       tags:
@@ -464,6 +684,25 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Grill'
+
+  /events:
+    get:
+      tags:
+        - grill
+      summary: Live grill status events
+      description: >
+        Streams Server-Sent Events containing the same JSON object as GET /grill. One data frame is
+        sent every second. Only one client is supported; a newer connection replaces the older one.
+      responses:
+        '200':
+          description: SSE stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: Each `data:` frame contains a Grill JSON object.
+                example: |-
+                  data: {"name":"Grilly+","uptime_seconds":1,"probes":[]}
 
   /probes:
     get:
@@ -533,7 +772,11 @@ paths:
         - settings
       summary: Grill settings
       description: >
-        Endpoint to edit settings
+        Endpoint to edit settings. Changing or removing a set `admin_password` needs the current
+        admin password as HTTP Basic auth with username `admin`.
+      security:
+        - {}
+        - basicAuth: []
       requestBody:
         required: true
         description: Settings to set
@@ -550,107 +793,26 @@ paths:
                 $ref: '#/components/schemas/Settings'
         '400':
           $ref: '#/components/responses/400'
-
-  /probes/history:
-    get:
-      tags:
-        - probes
-      summary: Temperature history per probe (two-tier)
-      description: >
-        Returns two time-uniform history tiers per probe so clients can show both recent
-        detail and the whole cook (e.g. multi-hour Pulled Pork) without unbounded memory:
-
-          * `history` — fine tier: last ≤180 readings sampled every `interval_seconds`
-            (10 s) → up to 30 minutes of recent detail.
-          * `history_coarse` — coarse tier: last ≤180 readings sampled every
-            `coarse_interval_seconds`. This interval is **adaptive**: it starts at 60 s and
-            doubles whenever the buffer fills (so memory stays fixed while the covered
-            window grows: 3 h → 6 h → 12 h → 24 h → 48 h …). Covers the whole cook.
-
-        Both tiers are time-uniform within themselves. The device has no wall clock — the
-        newest sample of each tier corresponds to ~now; walk backwards in steps of the
-        respective interval to place older samples in time. Values are celsius × 10 (int16,
-        divide by 10.0 for °C). Disconnected probes freeze (no new samples appended).
-      responses:
-        '200':
-          description: OK
+        '401':
+          description: The body changes admin_password while one is set, without the current one as Basic auth. Nothing was changed.
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  interval_seconds:
-                    type: integer
-                    example: 10
-                    description: Seconds between samples in the fine `history` array.
-                  coarse_interval_seconds:
-                    type: integer
-                    example: 60
-                    description: >
-                      Seconds between samples in the `history_coarse` array. Adaptive —
-                      starts at 60 and doubles as the coarse buffer fills. Shared by all
-                      probes (they are sampled in lockstep).
-                  probes:
-                    type: array
-                    minItems: 8
-                    maxItems: 8
-                    items:
-                      type: object
-                      properties:
-                        id:
-                          type: integer
-                          example: 1
-                        name:
-                          type: string
-                          example: Brisket
-                        history:
-                          type: array
-                          description: Fine tier — celsius × 10 (divide by 10.0 for °C)
-                          items:
-                            type: integer
-                          example: [850, 855, 862, 870, 878, 887]
-                        history_coarse:
-                          type: array
-                          description: Coarse tier (whole cook) — celsius × 10 (divide by 10.0 for °C)
-                          items:
-                            type: integer
-                          example: [210, 405, 612, 770, 812, 845]
-
-  /alarm/mute:
-    post:
-      tags:
-        - alarm
-      summary: Mute active alarm
-      description: >
-        Silences the buzzer and clears the alarm banner until the next alarm event.
-        Has no effect if no alarm is currently active.
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    example: true
-    options:
-      tags:
-        - alarm
-      summary: CORS pre-flight for alarm/mute
-      responses:
-        '200':
-          description: OK
+                  error:
+                    type: string
+                    example: "The current admin password is needed to change it"
 
   /info:
     get:
       tags:
         - utility
-      summary: Device identity and capabilities
+      summary: What this firmware is and which features it has
       description: >
-        Lightweight endpoint for app discovery confirmation and feature detection.
-        Check the `capabilities` array before using features added in newer firmware.
+        For apps and integrations. `capabilities` lists features added on top of Free-Grilly; check for
+        a name before using the feature, missing names mean an older firmware. `api_version` is raised
+        only when an existing endpoint changes in an incompatible way.
       responses:
         '200':
           description: OK
@@ -659,25 +821,67 @@ paths:
               schema:
                 type: object
                 properties:
-                  uuid:
-                    type: string
-                    format: uuid
-                    example: a1b2c3d4-e5f6-7890-ab12-cd3456ef7890
-                  name:
-                    type: string
-                    example: My BBQ
                   firmware:
                     type: string
-                    example: 25.06.28
-                  mdns_hostname:
+                    example: grilly-plus
+                  firmware_version:
                     type: string
-                    example: free-grilly-a1b2c3d4
-                    description: Hostname without .local suffix
+                    example: "26.09.28.1"
+                  api_version:
+                    type: integer
+                    example: 1
+                  unique_id:
+                    type: string
+                    example: abac5767-4957-435a-aed6-4a94bae88716
+                  hostname:
+                    type: string
+                    example: grilly-plus-abac5767.local
+                  probe_count:
+                    type: integer
+                    example: 8
                   capabilities:
                     type: array
                     items:
                       type: string
-                    example: ["history", "alarm_mute", "eta", "power_saving"]
+                      enum: [history, eta, clear_history, alarm_mute, alarm_probes, alarm_probe_mute, calibration_offset, diagnostics, ota_upload, cook_session, power_saving, auto_off, ota_auth]
+                    description: >
+                      history = GET /history; eta = eta_seconds per probe; clear_history = POST /history/clear and
+                      MQTT config/clear_history; alarm_mute = POST /alarm/mute and MQTT config/mute; alarm_probes =
+                      alarm per probe in /grill; calibration_offset = offset_celcius per probe; diagnostics = reset,
+                      off reason and battery millivolts in /grill; ota_upload = POST /update; cook_session = cook id in
+                      /grill; auto_off = idle shutdown with countdown; power_saving = power-saving setting; ota_auth = POST /update requires admin auth (only
+                      present when admin_password is set); alarm_probe_mute = POST /probes/{probe}/alarm/mute.
+
+  /probes/{probe}/alarm/mute:
+    post:
+      tags:
+        - grill
+      summary: Mute one sounding probe alarm
+      description: >
+        Mutes a currently sounding probe alarm without stopping alarms from other probes. Harmless, so no
+        admin auth is needed.
+      parameters:
+        - name: probe
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 8
+      requestBody:
+        required: true
+        description: Empty body
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: OK
+        '400':
+          description: Probe is not 1 through 8
+        '415':
+          description: Content-Type was not application/json
 
   /wifiscan:
     get:
@@ -696,3 +900,201 @@ paths:
                 minItems: 0
                 items:
                   $ref: '#/components/schemas/Wifinetwork'
+
+  /alarm/mute:
+    post:
+      tags:
+        - grill
+      summary: Mute a sounding alarm
+      description: >
+        Mutes a currently sounding alarm, the same as pressing the grill's button. Harmless, so no
+        admin auth is needed. It can take up to about 2 seconds for `alarm_sounding` to turn false.
+      requestBody:
+        required: true
+        description: Empty body
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+        '415':
+          description: Content-Type was not application/json
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Content-Type should be application/json"
+
+  /history:
+    get:
+      tags:
+        - probes
+      summary: Temperature history
+      description: >
+        Temperature history for every connected probe (coarse tier only), or for one probe (coarse
+        and fine tiers) when `probe` is given.
+      parameters:
+        - name: probe
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 8
+          description: Limit the response to one probe and include its fine tier.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/History'
+        '400':
+          description: probe was outside 1-8
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "probe should be 1 to 8"
+
+  /history/clear:
+    post:
+      tags:
+        - probes
+      summary: Clear a probe's history
+      description: >
+        Clears the temperature history of one probe (the graph and time-to-target start over).
+        Harmless, so no admin auth is needed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                probe_id:
+                  type: integer
+                  minimum: 1
+                  maximum: 8
+              example:
+                probe_id: 1
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+        '400':
+          description: Malformatted body or probe_id outside 1-8
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "probe_id should be between 1 and 8"
+        '415':
+          description: Content-Type was not application/json
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Content-Type should be application/json"
+
+  /update:
+    post:
+      tags:
+        - utility
+      summary: Install a firmware update
+      description: >
+        Uploads an `-ota.bin` firmware file as `multipart/form-data` and installs it. The request
+        must include the `X-Grilly-Update: 1` header (this also forces a CORS preflight, so a page
+        on another site can't trigger an update). When an admin password is set, send it as HTTP
+        Basic auth with username `admin`. On success the grill restarts about 1 second later.
+      parameters:
+        - name: X-Grilly-Update
+          in: header
+          required: true
+          schema:
+            type: string
+            enum: ["1"]
+          description: Must be "1". Without it the request is rejected before any auth check.
+      security:
+        - basicAuth: []
+      requestBody:
+        required: true
+        description: The firmware file
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                firmware:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description: OK, the grill restarts shortly after this response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+        '400':
+          description: The upload was empty, interrupted, not a valid OTA image, or failed to write
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "This is not an OTA firmware file. Use the -ota.bin file."
+        '401':
+          description: An admin password is set and was missing or wrong
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Wrong admin password"
+        '403':
+          description: The X-Grilly-Update header was missing
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Missing X-Grilly-Update header"

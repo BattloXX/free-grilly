@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <stdint.h>
+
 // Forward declarations
 class GrillConfig;
 class Opengrill;
@@ -47,6 +50,9 @@ namespace config{
     extern String opengrill_password;
 
     // Mqtt
+    extern bool mqtt_json;
+    extern String loxone_host;
+    extern int loxone_udp_port;
     extern String mqtt_broker;
     extern int    mqtt_port;
     extern String mqtt_topic;
@@ -69,6 +75,7 @@ namespace config{
     extern String local_ap_ssid_prefix;
     extern String local_ap_ssid;
     extern String local_ap_password;
+    extern String admin_password;
 
     extern String local_ap_ip;
     extern String local_ap_subnet;
@@ -76,6 +83,8 @@ namespace config{
 
     // Alarm beeps
     extern bool alarm_mute;
+    // Requested per-probe mutes, atomically handed from the webserver task to task_alarm.
+    extern std::atomic<uint8_t> alarm_mute_probes;
     extern int alarm_beep_amount;
     extern int alarm_beep_duration_ms;
     extern bool cucaracha_enabled;
@@ -84,22 +93,7 @@ namespace config{
     extern int screen_timeout_minutes;
     extern int backlight_timeout_minutes;
     extern int backlight_brightness;
-
-    // Power
-    // When true ("max battery"): WiFi modem-sleep, reduced TX power, SoftAP is shut
-    // down once connected to the home network, slower probe polling and a default
-    // display timeout. When false ("always reachable"): radio stays fully awake and
-    // the SoftAP keeps running so the device is reachable at any time.
     extern bool power_saving;
-
-    // Protective low-battery cutoff thresholds
-    extern int battery_cutoff_percent;
-    extern int battery_cutoff_millivolts;
-
-    // Diagnostics (populated at runtime)
-    extern String last_off_reason;
-    extern String last_reset_reason;
-
-    // mDNS
-    extern String mdns_hostname;
+    extern int auto_off_minutes;
+    extern int publish_interval_seconds;
 }

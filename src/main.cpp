@@ -1,25 +1,32 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#include <ESPmDNS.h>
 #include <SPI.h>
 #include <WebServer.h>
 #include <Wire.h>
-#include <ElegantOTA.h>
-#include <esp_system.h>
 #include <string>
 
 #include "Api.h"
 #include "Buzzer.h"
 #include "GrillConfig.h"
+#include "History.h"
+#include "CookSession.h"
 #include "JsonUtilities.h"
 #include "Mqtt.h"
 #include "Network.h"
 #include "Opengrill.h"
 #include "Power.h"
+#include "LowBattery.h"
+#include "AutoOff.h"
 #include "Preferences.h"
 #include "Website.h"
 #include "Web.h"
 #include "Display.h"
+#include "SharedLock.h"
+#include "Util.h"
+
+#include "esp_heap_caps.h"
+#include "esp_system.h"
+#include "esp_timer.h"
 
 // ************************************
 // * Config.h initializes variables
@@ -30,52 +37,13 @@
 void task_alarm(void* pvParameters);
 void task_battery(void* pvParameters);
 void task_opengrill(void* pvParameters);
+#include "Loxone.h"
 void task_mqtt(void* pvParameters);
 void task_powerbutton(void* pvParameters);
 void task_probes(void* pvParameters);
 void task_screen(void* pvParameters);
 void task_webserver(void* pvParameters);
 void task_stackmonitor(void* pvParameters);
-
-// ***********************************
-// * Power / diagnostics helpers
-// ***********************************
-
-// Human-readable form of esp_reset_reason() for logs and the status API.
-static const char* reset_reason_str(esp_reset_reason_t reason) {
-    switch (reason) {
-        case ESP_RST_POWERON:   return "poweron";
-        case ESP_RST_DEEPSLEEP: return "deepsleep";
-        case ESP_RST_SW:        return "sw";
-        case ESP_RST_PANIC:     return "panic";
-        case ESP_RST_INT_WDT:   return "int_wdt";
-        case ESP_RST_TASK_WDT:  return "task_wdt";
-        case ESP_RST_WDT:       return "wdt";
-        case ESP_RST_BROWNOUT:  return "brownout";
-        case ESP_RST_EXT:       return "ext";
-        case ESP_RST_SDIO:      return "sdio";
-        default:                return "unknown";
-    }
-}
-
-// Record why the device is about to power off, both in RAM (for the current status response)
-// and in NVS so it survives the deep sleep and can be shown after the next wake.
-static void record_off_reason(const char* reason) {
-    config::last_off_reason = reason;
-    config::settings_storage.putString("last_off", reason);
-}
-
-// Debounced read of the power button. GPIO35 is input-only and has no internal pull, so a
-// single digitalRead can catch electrical noise (moisture/EMI on a grill device). Require
-// several consecutive LOW samples before treating the button as pressed, so a brief glitch
-// can no longer masquerade as a press (and, at 2-10 s, trigger a shutdown).
-static bool button_is_low(void) {
-    for (int i = 0; i < 3; i++) {
-        if (digitalRead(gpio::power_button) == HIGH) return false;
-        delay(5);
-    }
-    return true;
-}
 
 void setup() {
 
@@ -86,46 +54,104 @@ void setup() {
     Serial.begin(115200); // Initialize serial communication at 115200 bits per second
     // delay(5000);          // Give serial monitor time to catch up
 
+    //* Power button pin is set early so an accidental deep-sleep wake can return to sleep before
+    //* touching NVS, WiFi, or the display.
+    pinMode(gpio::power_button, INPUT);
+
+    esp_reset_reason_t reset_reason = esp_reset_reason();
+    Serial.printf("Reset reason: %d\n", reset_reason);
+
+    // A stable short code for the About page and the api, kept in a global since esp_reset_reason()
+    // can only be read once, right after boot.
+    switch (reset_reason){
+        case ESP_RST_POWERON:    grill::last_reset_reason = "power_on";            break;
+        case ESP_RST_SW:         grill::last_reset_reason = "software";            break;
+        case ESP_RST_PANIC:      grill::last_reset_reason = "panic";               break;
+        case ESP_RST_INT_WDT:    grill::last_reset_reason = "interrupt_watchdog";  break;
+        case ESP_RST_TASK_WDT:   grill::last_reset_reason = "task_watchdog";       break;
+        case ESP_RST_WDT:        grill::last_reset_reason = "watchdog";            break;
+        case ESP_RST_DEEPSLEEP:  grill::last_reset_reason = "deep_sleep_wake";     break;
+        case ESP_RST_BROWNOUT:   grill::last_reset_reason = "brownout";            break;
+        case ESP_RST_EXT:        grill::last_reset_reason = "external";            break;
+        default:                 grill::last_reset_reason = "unknown";             break;
+    }
+
+    if (reset_reason == ESP_RST_POWERON) {
+        wake_stub_take_ignored();
+        grill::off_drain_magic = 0;
+        grill::sleep_wakes = 0;
+        grill::sleep_wakes_ignored = 0;
+    } else if (reset_reason == ESP_RST_DEEPSLEEP) {
+        const uint32_t n = wake_stub_take_ignored();
+        grill::sleep_wakes += n;
+        grill::sleep_wakes_ignored += n;
+        grill::sleep_wakes++;
+        if (digitalRead(gpio::power_button) != LOW) {
+            grill::sleep_wakes_ignored++;
+            power.shutdown();
+        }
+    }
+
+    // Keep the rail pins held through the ignored-wake fallback above. Release the holds
+    // before the boot-gate beep so the buzzer is available before any LEDC code uses it.
+    power.release_holds();
+
+    // Guards the Strings shared between tasks, must exist before the first task starts
+    create_shared_lock();
+    grill::cook_session.set_salt(esp_random());
+
     // ***********************************
     // * Load nvram settings and init
     // ***********************************
-    config::settings_storage.begin("free-grilly", false);
+    config::settings_storage.begin("free-grilly", false); // Kept from Free-Grilly so settings survive an upgrade
     config::config_helper.load_settings();
     config::config_helper.load_probes();
+    set_power_saving_cpu_frequency();
+
+    // Computed once here, right after the uuid is loaded from NVS and before WiFi starts, so both
+    // WiFi.setHostname() and the mDNS responder can use it.
+    strlcpy(grill::hostname, compute_grill_hostname(config::grill_uuid).c_str(), sizeof(grill::hostname));
 
     // ***********************************
     // * Power button bootup
     // ***********************************
 
-    //* Power button pin is set here so that we can use it to check for boot
-    pinMode(gpio::power_button, INPUT);
+    unsigned long millis_pressed        = 0;
+    unsigned long millis_button_start   = 0;
 
-    // Why did we (re)boot? The "hold the button to turn on" gate below must ONLY apply to
-    // deliberate power-on events: a cold power-up (ESP_RST_POWERON, e.g. battery inserted)
-    // or a wake from our own deep sleep (ESP_RST_DEEPSLEEP, button via ext0). Any other
-    // reset — brownout, panic, watchdog, ... — means the device was ALREADY running and
-    // reset unexpectedly. In that case we must resume operation instead of going (back) to
-    // sleep, otherwise a transient fault looks to the user like "it turned itself off".
-    esp_reset_reason_t reset_reason = esp_reset_reason();
-    config::last_reset_reason = reset_reason_str(reset_reason);
-    config::last_off_reason   = config::settings_storage.getString("last_off", "");
-    Serial.print("Reset reason: ");
-    Serial.println(config::last_reset_reason);
+    int bootup_press_time   = config::press_seconds_startup * 1000;
 
-    bool deliberate_power_on = (reset_reason == ESP_RST_POWERON ||
-                               reset_reason == ESP_RST_DEEPSLEEP);
+    // Only a power-on or a wake from deep sleep needs the button held. A restart of a running
+    // device (ota update, factory reset, crash, watchdog) boots straight back up, otherwise a crash
+    // during a cook would silently switch the thermometer off. A brownout still needs the button
+    // so an empty battery can't get stuck in a reboot loop.
+    // Loaded once at boot and kept until the next deliberate off, so it stays available for the
+    // whole run even though it was written just before the previous off/restart.
+    strlcpy(grill::last_off_reason, config::settings_storage.getString("off_reason", "").c_str(), sizeof(grill::last_off_reason));
+    grill::off_drain_ua = config::settings_storage.getInt("od_ua", -1);
+    grill::off_seconds = config::settings_storage.getUInt("od_s", 0);
+    grill::off_capacity_drop_mah = config::settings_storage.getInt("od_mah", 0);
+    grill::off_wakes_ignored = config::settings_storage.getUInt("od_wk", 0);
 
-    if (deliberate_power_on) {
-        unsigned long millis_pressed        = 0;
-        unsigned long millis_button_start   = 0;
+    bool require_button_press = true;
+    switch (reset_reason){
+        case ESP_RST_SW:
+        case ESP_RST_PANIC:
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:
+            require_button_press = false;
+            break;
+        default:
+            break;
+    }
 
-        int bootup_press_time   = config::press_seconds_startup * 1000;
-
-        if(button_is_low()){
+    if(require_button_press){
+        if(digitalRead(gpio::power_button) == LOW){
             millis_button_start = millis();
         }
 
-        while(button_is_low()){
+        while(digitalRead(gpio::power_button) == LOW){
             millis_pressed = millis() - millis_button_start;
 
             // beep if the button is held long enough
@@ -136,12 +162,11 @@ void setup() {
         }
 
         if(millis_pressed < bootup_press_time){
-            record_off_reason("boot_gate");
+            if (reset_reason == ESP_RST_DEEPSLEEP) {
+                grill::sleep_wakes_ignored++;
+            }
             power.shutdown();
         }
-    } else {
-        // Unexpected reset while running -> self-recover, keep running.
-        Serial.println("Unexpected reset -> resuming without power-on gate");
     }
 
     // ***********************************
@@ -159,6 +184,16 @@ void setup() {
     SPI.beginTransaction(spiSettings);
 
     pinMode(gpio::hspi_probes_cs, OUTPUT); // Prep CS line for data reading
+
+    // ***********************************
+    // * NTP
+    // ***********************************
+
+    // configTzTime(get_timezone_code(timezone).c_str(),
+    //     ntp_server_1.c_str(),
+    //     ntp_server_2.c_str(),
+    //     ntp_server_3.c_str()
+    // );
 
     // ***********************************
     // * Launch DEVICE tasks
@@ -185,21 +220,12 @@ void setup() {
 
     WiFi.disconnect(true);  // Remove stale settings
     delay(100);             // Delay for stability
-    WiFi.mode(WIFI_AP_STA); // AP + STATION (AP is dropped later in power-saving mode once connected)
-
-    if (config::power_saving) {
-        // "Max battery": let the radio sleep between DTIM beacons (this is the standard
-        // Arduino modem-sleep, safe for incoming HTTP). TX power is left at full — dropping
-        // it to 11 dBm made connections flaky/unreachable. The SoftAP is stopped once the
-        // home network is joined (see task_webserver) to cut continuous beaconing.
-        WiFi.setSleep(WIFI_PS_MIN_MODEM);
-    } else {
-        // "Always reachable": keep the radio fully awake for stable incoming HTTP
-        // connections and keep the SoftAP running permanently.
-        WiFi.setSleep(false);
-    }
+    WiFi.mode(WIFI_AP_STA); // AP + STATION
+    WiFi.setSleep(config::power_saving);
+    WiFi.setHostname(grill::hostname); // Must precede WiFi.begin() (in connect_to_wifi) to take effect
 
     start_local_ap();
+    start_mdns(); // Works on both the AP and STA interfaces, and follows STA connects/reconnects on its own
     delay(1000);            //Needed to give the power rail time to adjust
 
     if(config::wifi_ssid != ""){
@@ -214,7 +240,7 @@ void setup() {
     xTaskCreatePinnedToCore(task_webserver, "Webserver", task::webserverStackSize, NULL, 1, &task::webserverTask, 1);
     xTaskCreatePinnedToCore(task_mqtt, "Mqtt", task::mqttStackSize, NULL, 1, &task::mqttTask, 1);
     xTaskCreatePinnedToCore(task_opengrill, "Opengrill", task::opengrillStackSize, NULL, 1, &task::opengrillTask, 1);
-    // xTaskCreatePinnedToCore(task_stackmonitor, "StackMonitor", task::stackmonitorStackSize, NULL, 1, &task::stackmonitorTask, 1);
+    xTaskCreatePinnedToCore(task_stackmonitor, "StackMonitor", task::stackmonitorStackSize, NULL, 1, &task::stackmonitorTask, 1);
 }
 
 // ***********************************
@@ -232,58 +258,21 @@ void task_webserver(void* pvParameters) {
     setup_api_routes();
     setup_web_routes();
 
-    web::webserver.enableCORS();
+    // CORS headers are set per endpoint in Api.cpp, reads are allowed cross-origin but writes are not
+    const char* collected_headers[] = {"Content-Type", "If-None-Match", "X-Grilly-Update"};
+    web::webserver.collectHeaders(collected_headers, 3);
     web::webserver.onNotFound(not_found);
     web::webserver.begin();
 
-    ElegantOTA.begin(&web::webserver); // OTA webserver
-
-    // ***********************************
-    // * Phase 5: mDNS Discovery
-    // * Hostname: free-grilly-<first 8 chars of UUID>
-    // * Browsers: http://free-grilly-xxxxxxxx.local
-    // * Android NSD: service type "_free-grilly._tcp"
-    // ***********************************
-    if (config::grill_uuid.length() >= 8) {
-        config::mdns_hostname = "free-grilly-" + config::grill_uuid.substring(0, 8);
-    } else {
-        config::mdns_hostname = "free-grilly";
-    }
-
-    if (MDNS.begin(config::mdns_hostname.c_str())) {
-        MDNS.addService("http", "tcp", 80);
-        MDNS.addService("free-grilly", "tcp", 80);
-        // TXT records on _http._tcp (legacy / web browsers)
-        MDNS.addServiceTxt("http", "tcp", "uuid", config::grill_uuid.c_str());
-        MDNS.addServiceTxt("http", "tcp", "name", config::grill_name.c_str());
-        MDNS.addServiceTxt("http", "tcp", "fw",   config::grill_firmware_version.c_str());
-        // TXT records on _free-grilly._tcp — Android app reads "uuid" from this service type
-        MDNS.addServiceTxt("free-grilly", "tcp", "uuid", config::grill_uuid.c_str());
-        MDNS.addServiceTxt("free-grilly", "tcp", "name", config::grill_name.c_str());
-        MDNS.addServiceTxt("free-grilly", "tcp", "fw",   config::grill_firmware_version.c_str());
-        Serial.println("mDNS started: " + config::mdns_hostname + ".local");
-    } else {
-        Serial.println("mDNS: failed to start");
-    }
-
-    bool softap_disabled = false;
-
     while (true){
         web::webserver.handleClient();
-        ElegantOTA.loop();
-
-        // Power-saving: once on the home network, stop the SoftAP to cut continuous
-        // beaconing. Use softAPdisconnect (NOT WiFi.mode(WIFI_STA)) — switching mode at
-        // runtime reinitialises the netif and kills the mDNS responder the app discovers
-        // the device through. softAPdisconnect stops the AP while STA + mDNS stay up.
-        // Re-provisioning then needs a reboot/reset (acceptable in "max battery" mode).
-        if (config::power_saving && !softap_disabled && grill::wifi_connected) {
-            Serial.println("Power-saving: WiFi connected — stopping SoftAP (STA + mDNS stay up)");
-            WiFi.softAPdisconnect(true);
-            softap_disabled = true;
+        loop_api_events();
+        static unsigned long last_power_saving_check = 0;
+        if(millis() - last_power_saving_check >= 1000){
+            last_power_saving_check = millis();
+            loop_power_saving();
         }
-
-        delay(5);   // small yield; the synchronous WebServer must service sockets promptly
+        delay(2);
     }
 }
 
@@ -291,53 +280,83 @@ void task_webserver(void* pvParameters) {
 // * Opengrill
 // ***********************************
 
+// Connection attempts back off from 5 seconds up to a minute while the server can't be reached
+constexpr unsigned long RECONNECT_DELAY_MIN_MS = 5000;
+constexpr unsigned long RECONNECT_DELAY_MAX_MS = 60000;
+
 void task_opengrill(void* pvParameters) {
     Serial.println("Launching task :: Opengrill");
     delay(5);   //Give FreeRtos a chance to properly schedule the task
 
     String opengrill_server = "";
     int opengrill_port = 1883;
+    String opengrill_user = "";
+    String opengrill_password = "";
+    bool first_run = true;
 
     unsigned long last_publish_time = 0;
-    const unsigned long publish_interval_ms = 1000;
+    unsigned long publish_interval_ms = 5000;
+
+    bool connect_now = true;
+    unsigned long last_connect_attempt = 0;
+    unsigned long reconnect_delay_ms = RECONNECT_DELAY_MIN_MS;
 
     while (true){
 
-        if(opengrill_server != config::opengrill_server || opengrill_port != config::opengrill_port){
-            Serial.println("(Re)loaded Opengrill Settings");
-            // Settings have changed. We have to update our vars and set a new client
-            // This can also be used for launching since we initialize empty vars - also i'm lazy
-            opengrill_server = config::opengrill_server;
-            opengrill_port = config::opengrill_port;
+        bool settings_changed = false;
+        {
+            SharedLock lock;    // Only compare and copy under the lock, the reconnect below is network I/O
+            publish_interval_ms = static_cast<unsigned long>(config::publish_interval_seconds) * 1000;
+            if(first_run || opengrill_server != config::opengrill_server || opengrill_port != config::opengrill_port
+               || opengrill_user != config::opengrill_user || opengrill_password != config::opengrill_password){
+                settings_changed = true;
+                opengrill_server = config::opengrill_server;
+                opengrill_port = config::opengrill_port;
+                opengrill_user = config::opengrill_user;
+                opengrill_password = config::opengrill_password;
+            }
+        }
 
+        if(settings_changed){
+            Serial.println("(Re)loaded Opengrill Settings");
+            // Settings have changed. Drop the current connection so the new settings are used.
+            first_run = false;
+
+            if(config::opengrill_client.connected()){
+                config::opengrill_client.disconnect();
+            }
             config::opengrill_client.setup(opengrill_server, opengrill_port);
 
-            // Only loop/reconnect if we have a broker filled in
-            if(opengrill_server != ""){
-                Serial.println("Opengrill server set, initializing connection");
-                config::opengrill_client.reconnect();
-            } else {
+            connect_now = true;
+            reconnect_delay_ms = RECONNECT_DELAY_MIN_MS;
+
+            if(opengrill_server == ""){
                 Serial.println("Opengrill server not set, skipping Opengrill connection");
             }
         }
 
         if(opengrill_server != "" && config::opengrill_client.connected()){
             config::opengrill_client.loop();
+            config::opengrill_client.publish_requested();
 
             unsigned long now = millis();
             if (now - last_publish_time >= publish_interval_ms) {
                 last_publish_time = now;
                 config::opengrill_client.publish_grill();
             }
+        } else if(opengrill_server != "" && grill::wifi_connected
+                  && (connect_now || millis() - last_connect_attempt >= reconnect_delay_ms)){
+            connect_now = false;
+            last_connect_attempt = millis();
+
+            if(config::opengrill_client.connect_once()){
+                reconnect_delay_ms = RECONNECT_DELAY_MIN_MS;
+            } else {
+                reconnect_delay_ms = std::min(reconnect_delay_ms * 2, RECONNECT_DELAY_MAX_MS);
+                Serial.printf("Opengrill retrying in %lu seconds\n", reconnect_delay_ms / 1000);
+            }
         }
 
-        if(opengrill_server != "" && !config::opengrill_client.connected() && grill::wifi_connected){
-            Serial.println("Opengrill client disconnected, trying to reconnect");
-            config::opengrill_client.reconnect();
-        }
-
-        // Idle slowly when no broker is configured (the common case) instead of
-        // waking 20×/s for nothing.
         delay(opengrill_server == "" ? 1000 : 50);
     }
 }
@@ -352,48 +371,79 @@ void task_mqtt(void* pvParameters) {
 
     String mqtt_broker = "";
     int mqtt_port = 1883;
+    String mqtt_topic = "";
+    String mqtt_user = "";
+    String mqtt_password = "";
+    bool first_run = true;
 
     unsigned long last_mqtt_publish_time = 0;
-    const unsigned long mqtt_publish_interval_ms = 1000;
+    unsigned long mqtt_publish_interval_ms = 5000;
+
+    bool connect_now = true;
+    unsigned long last_connect_attempt = 0;
+    unsigned long reconnect_delay_ms = RECONNECT_DELAY_MIN_MS;
 
     while (true){
 
-        if(mqtt_broker != config::mqtt_broker || mqtt_port != config::mqtt_port){
-            Serial.println("(Re)loaded MQTT Settings");
-            // Settings have changed. We have to update our vars and set a new client
-            // This can also be used for launching since we initialize empty vars - also i'm lazy
-            mqtt_broker = config::mqtt_broker;
-            mqtt_port = config::mqtt_port;
+        bool settings_changed = false;
+        {
+            SharedLock lock;    // Only compare and copy under the lock, the reconnect below is network I/O
+            mqtt_publish_interval_ms = static_cast<unsigned long>(config::publish_interval_seconds) * 1000;
+            if(first_run || mqtt_broker != config::mqtt_broker || mqtt_port != config::mqtt_port || mqtt_topic != config::mqtt_topic
+               || mqtt_user != config::mqtt_user || mqtt_password != config::mqtt_password){
+                settings_changed = true;
+                mqtt_broker = config::mqtt_broker;
+                mqtt_port = config::mqtt_port;
+                mqtt_topic = config::mqtt_topic;
+                mqtt_user = config::mqtt_user;
+                mqtt_password = config::mqtt_password;
+            }
+        }
 
+        if(settings_changed){
+            Serial.println("(Re)loaded MQTT Settings");
+            // Settings have changed. Drop the current connection so the new broker, credentials and
+            // topics are used, reconnecting also subscribes to the new config topics.
+            first_run = false;
+
+            if(config::mqtt_client.connected()){
+                config::mqtt_client.disconnect();
+            }
             config::mqtt_client.setup(mqtt_broker, mqtt_port);
 
-            // Only loop/reconnect if we have a broker filled in
-            if(mqtt_broker != ""){
-                Serial.println("MQTT broker set, initializing connection");
-                config::mqtt_client.reconnect();
-            } else {
+            connect_now = true;
+            reconnect_delay_ms = RECONNECT_DELAY_MIN_MS;
+
+            if(mqtt_broker == ""){
                 Serial.println("MQTT broker not set, skipping MQTT connection");
             }
         }
 
+        if(integration_stopping()){ integration_tick(); delay(10); continue; }
         if(mqtt_broker != "" && config::mqtt_client.connected()){
             config::mqtt_client.loop();
+            config::mqtt_client.publish_requested();
 
             unsigned long now = millis();
             if (now - last_mqtt_publish_time >= mqtt_publish_interval_ms) {
                 last_mqtt_publish_time = now;
                 config::mqtt_client.publish_grill();
             }
+        } else if(mqtt_broker != "" && grill::wifi_connected
+                  && (connect_now || millis() - last_connect_attempt >= reconnect_delay_ms)){
+            connect_now = false;
+            last_connect_attempt = millis();
+
+            if(config::mqtt_client.connect_once()){
+                reconnect_delay_ms = RECONNECT_DELAY_MIN_MS;
+            } else {
+                reconnect_delay_ms = std::min(reconnect_delay_ms * 2, RECONNECT_DELAY_MAX_MS);
+                Serial.printf("MQTT retrying in %lu seconds\n", reconnect_delay_ms / 1000);
+            }
         }
 
-        if(mqtt_broker != "" && !config::mqtt_client.connected() && grill::wifi_connected){
-            Serial.println("MQTT client disconnected, trying to reconnect");
-            config::mqtt_client.reconnect();
-        }
-
-        // Idle slowly when no broker is configured (the common case) instead of
-        // waking 20×/s for nothing.
-        delay(mqtt_broker == "" ? 1000 : 50);
+        integration_tick();
+        delay(50);
     }
 }
 
@@ -409,21 +459,38 @@ void task_alarm(void* pvParameters) {
 
     while (true){
 
-        int alarm = 0;  // Counter for easy checks to see if there is an alarm
+        int alarm = 0;          // Counter for easy checks to see if there is an alarm
+        bool warn_before = false;   // A probe is getting close to its target
 
-        //* Check for alarms
-        if(grill::probe_1.alarm){ alarm++; };
-        if(grill::probe_2.alarm){ alarm++; };
-        if(grill::probe_3.alarm){ alarm++; };
-        if(grill::probe_4.alarm){ alarm++; };
-        if(grill::probe_5.alarm){ alarm++; };
-        if(grill::probe_6.alarm){ alarm++; };
-        if(grill::probe_7.alarm){ alarm++; };
-        if(grill::probe_8.alarm){ alarm++; };
+        //* Check for alarms and early warnings
+        Probe* probes[] = {&grill::probe_1, &grill::probe_2, &grill::probe_3, &grill::probe_4,
+                           &grill::probe_5, &grill::probe_6, &grill::probe_7, &grill::probe_8};
+        for (size_t i = 0; i < 8; i++){
+            Probe* probe = probes[i];
+            if(probe->alarm){
+                alarm++;
+                grill::alarm_probes |= (1 << i);
+            }
+            if(probe->warn_before){
+                probe->warn_before = false;
+                warn_before = true;
+            }
+        }
 
         //* Trigger alarms if needed
         if(alarm > 0 && alarm_beep_todo == 0){
+            display.wake();
             alarm_beep_todo = config::alarm_beep_amount;
+        }
+
+        uint8_t muted_probes = config::alarm_mute_probes.exchange(0);
+        if(muted_probes){
+            grill::alarm_probes &= ~muted_probes;
+            // With every sounding probe muted, stop the beep cycle like the global mute does.
+            if(grill::alarm_probes == 0){
+                alarm_beep_todo = 0;
+                warn_before = false;
+            }
         }
 
         //* Mute alarms if needed
@@ -433,7 +500,14 @@ void task_alarm(void* pvParameters) {
             delay(2000);
 
             alarm_beep_todo = 0;
+            warn_before = false;
             config::alarm_mute = false;
+        }
+
+        //* Early warning, skipped while an alarm is sounding
+        if(warn_before && alarm_beep_todo == 0){
+            display.wake();
+            grill::buzzer.beep(3, 400);
         }
 
         if(alarm_beep_todo > 0){
@@ -444,6 +518,9 @@ void task_alarm(void* pvParameters) {
                 grill::buzzer.beep(1, config::alarm_beep_duration_ms);
         }
 
+        grill::alarm_sounding = alarm_beep_todo > 0;
+        if(!grill::alarm_sounding){ grill::alarm_probes = 0; }
+
         delay(100);
     }
 
@@ -451,6 +528,20 @@ void task_alarm(void* pvParameters) {
 // ***********************************
 // * Power Button
 // ***********************************
+
+// The power button pin (GPIO35) is input-only without a pull resistor, so electrical noise can look
+// like a press or a release, and one false release ends a long press early (shutdown instead of the
+// settings page, or the other way round). A change only counts when 5 readings over 40 ms agree.
+bool read_button_down(bool current_down){
+    bool raw_down = digitalRead(gpio::power_button) == LOW;
+    if(raw_down == current_down){ return current_down; }
+
+    for(int sample = 0; sample < 4; sample++){
+        delay(10);
+        if((digitalRead(gpio::power_button) == LOW) != raw_down){ return current_down; }
+    }
+    return raw_down;
+}
 
 void task_powerbutton(void* pvParameters) {
     Serial.println("Launching task :: POWER BUTTON");
@@ -467,24 +558,24 @@ void task_powerbutton(void* pvParameters) {
     int long_press_time    = config::press_seconds_factory_reset * 1000;
 
     bool button_pressed    = false;
+    bool button_down       = false;     // Debounced state of the button
     bool buzzed_short      = false;
     bool buzzed_medium     = false;
     bool buzzed_long       = false;
 
-    if(button_is_low()){
+    if(digitalRead(gpio::power_button) == LOW){
         millis_button_start = millis();
     }
 
     while(true){
-        // Single debounced read per iteration (avoids the pin being sampled inconsistently
-        // three times within one loop, and rejects short electrical glitches).
-        bool is_low = button_is_low();
+        button_down = read_button_down(button_down);
 
-        if(is_low && not button_pressed) {
+        if(button_down && not button_pressed) {
             // Initialize millis counter
             button_pressed = true;
+            grill::last_button_ms.store(millis());
             millis_button_start = millis();
-        } else if(is_low){
+        } else if(button_down){
             millis_pressed = millis() - millis_button_start;
 
             // beep if the button is held long enough to indicate the action
@@ -501,9 +592,9 @@ void task_powerbutton(void* pvParameters) {
                 grill::buzzer.beep(3, 500);
             }
         }
-        else if (!is_low && button_pressed)
+        else if (!button_down && button_pressed)
         {
-            button_pressed = false;
+            button_pressed    = false;
             buzzed_short      = false;
             buzzed_medium     = false;
             buzzed_long       = false;
@@ -528,7 +619,9 @@ void task_powerbutton(void* pvParameters) {
             }
             else if (millis_pressed < long_press_time) {
                 Serial.println("Button pressed 3-10 seconds");
-                record_off_reason("button");
+                config::config_helper.save_off_reason("button");
+                power.record_off_drain();
+                announce_offline();
                 power.shutdown();
             }
             else if (millis_pressed > long_press_time) {
@@ -545,6 +638,29 @@ void task_powerbutton(void* pvParameters) {
 // * Probes
 // ***********************************
 
+// Adds a history sample for every probe and refreshes its time-to-target estimate
+void record_history(){
+    Probe* probes[] = {&grill::probe_1, &grill::probe_2, &grill::probe_3, &grill::probe_4,
+                       &grill::probe_5, &grill::probe_6, &grill::probe_7, &grill::probe_8};
+    // esp_timer_get_time() instead of millis(), which wraps at ~49.7 days; must match get_api_history()'s clock.
+    uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+
+    SharedLock lock;    // the history is read by the webserver and mqtt tasks, temperature_unit can change
+    bool fahrenheit = config::temperature_unit == "fahrenheit";
+    bool any_history_before = false;
+    for(int i = 0; i < 8; i++){ any_history_before |= !grill::probe_history[i].empty(); }
+
+    for(int i = 0; i < 8; i++){
+        Probe& probe = *probes[i];
+        grill::probe_history[i].add(now_s, probe.connected, probe.celcius);
+        probe.eta_seconds = history::eta_for_probe(grill::probe_history[i], probe.connected,
+                                                     probe.target_temperature, probe.minimum_temperature, fahrenheit);
+    }
+    bool any_history_after = false;
+    for(int i = 0; i < 8; i++){ any_history_after |= !grill::probe_history[i].empty(); }
+    grill::cook_session.update(any_history_before, any_history_after);
+}
+
 void task_probes(void* pvParameters) {
     Serial.println("Launching task :: PROBES");
     delay(5);   //Give FreeRtos a chance to properly schedule the task
@@ -553,17 +669,9 @@ void task_probes(void* pvParameters) {
     pinMode(gpio::mux_selector_b, OUTPUT);
     pinMode(gpio::mux_selector_c, OUTPUT);
 
-    // Phase 3: history sampling — one sample every 10 s (HISTORY_INTERVAL_S). Timed off
-    // millis() instead of a cycle counter so it stays correct when power-saving changes
-    // the probe poll period at runtime.
-    unsigned long last_history_ms = 0;
-    const unsigned long HISTORY_INTERVAL_MS = 10000;
-
-    // Coarse history for long cooks (Pulled Pork etc.): sampled in lockstep across
-    // all probes at an adaptive interval (starts at 60 s, doubles as the buffers fill
-    // — see Probe::push_coarse). Because every probe is pushed together they stay in
-    // lockstep and share a single interval (read from probe_1 for the timer/API).
-    unsigned long last_coarse_ms = 0;
+    // Samples every FINE_INTERVAL_S. Advanced by the interval instead of set to millis(), so the loop's
+    // own run time doesn't stretch the history's time axis.
+    unsigned long next_history_ms = millis();
 
     for (;;) {
         // Read probes and also check if beeps/alarms/.. are needed
@@ -576,43 +684,13 @@ void task_probes(void* pvParameters) {
         grill::probe_7.calculate_temperature(); grill::probe_7.check_temperature_status();
         grill::probe_8.calculate_temperature(); grill::probe_8.check_temperature_status();
 
-        // Phase 3: update global alarm flag
-        grill::alarm_active = grill::probe_1.alarm || grill::probe_2.alarm ||
-                              grill::probe_3.alarm || grill::probe_4.alarm ||
-                              grill::probe_5.alarm || grill::probe_6.alarm ||
-                              grill::probe_7.alarm || grill::probe_8.alarm;
-
-        // Phase 3: push temperature history every 10 s
-        if (millis() - last_history_ms >= HISTORY_INTERVAL_MS) {
-            last_history_ms = millis();
-            if (grill::probe_1.connected) grill::probe_1.push_history(grill::probe_1.celcius);
-            if (grill::probe_2.connected) grill::probe_2.push_history(grill::probe_2.celcius);
-            if (grill::probe_3.connected) grill::probe_3.push_history(grill::probe_3.celcius);
-            if (grill::probe_4.connected) grill::probe_4.push_history(grill::probe_4.celcius);
-            if (grill::probe_5.connected) grill::probe_5.push_history(grill::probe_5.celcius);
-            if (grill::probe_6.connected) grill::probe_6.push_history(grill::probe_6.celcius);
-            if (grill::probe_7.connected) grill::probe_7.push_history(grill::probe_7.celcius);
-            if (grill::probe_8.connected) grill::probe_8.push_history(grill::probe_8.celcius);
+        if((long)(millis() - next_history_ms) >= 0){
+            record_history();
+            next_history_ms += history::FINE_INTERVAL_S * 1000;
+            // Fell behind by more than one sample (should not happen): resync instead of catching up
+            if((long)(millis() - next_history_ms) >= 0){ next_history_ms = millis() + history::FINE_INTERVAL_S * 1000; }
         }
 
-        // Coarse history — push all probes together at the current adaptive interval so
-        // they stay in lockstep (one shared interval). No extra ADC work: the temperature
-        // was already measured above; this only writes the buffer, and ever less often.
-        unsigned long coarse_interval_ms = (unsigned long)grill::probe_1.coarse_interval() * 1000UL;
-        if (millis() - last_coarse_ms >= coarse_interval_ms) {
-            last_coarse_ms = millis();
-            grill::probe_1.push_coarse(grill::probe_1.celcius);
-            grill::probe_2.push_coarse(grill::probe_2.celcius);
-            grill::probe_3.push_coarse(grill::probe_3.celcius);
-            grill::probe_4.push_coarse(grill::probe_4.celcius);
-            grill::probe_5.push_coarse(grill::probe_5.celcius);
-            grill::probe_6.push_coarse(grill::probe_6.celcius);
-            grill::probe_7.push_coarse(grill::probe_7.celcius);
-            grill::probe_8.push_coarse(grill::probe_8.celcius);
-        }
-
-        // Slower polling in power-saving mode — grill temperatures change slowly, so this
-        // halves ADC/MUX/SPI activity and CPU duty without hurting usability.
         delay(config::power_saving ? 1000 : 500);
     }
 }
@@ -625,51 +703,70 @@ void task_battery(void* pvParameters) {
     Serial.println("Launching task :: BATTERY");
     delay(5);   //Give FreeRtos a chance to properly schedule the task
 
-    // Only enforce the protective cutoff when the fuel gauge is confirmed present. If the
-    // gauge can't be reached, fail OPEN (keep running) rather than risk shutting down on a
-    // bad reading — the whole point is that the device should keep running.
-    bool gauge_present = battery.init();
+    if (!battery.init()) {
+        Serial.println("Battery: fuel gauge not found, battery level can't be read");
+    }
     power.startup();
 
-    // Phase 1: Enable Dynamic Frequency Scaling after power rails are stable.
-    // CPU scales 80–240 MHz.  light_sleep_enable=false keeps SPI/I2C alive.
-    power.enable_power_management();
-
-    int low_battery_confirmations = 0;
-
+    bool evaluate_off_drain = esp_reset_reason() == ESP_RST_DEEPSLEEP;
+    LowBattery low_battery;
+    AutoOff auto_off;
+    uint32_t last_button = grill::last_button_ms.load();
     for (;;) {
-        battery.read_battery();
-
-        // Protective low-battery cutoff. The device is meant to run until powered off by the
-        // button; it only shuts itself down here to protect the cell from deep discharge.
-        // Guards against false triggers:
-        //   - only when the gauge is present and the device is NOT charging,
-        //   - SoC must be low but plausible (> 0): a raw 0 usually means a failed I2C read,
-        //   - a voltage backstop catches a miscalibrated gauge,
-        //   - require several consecutive confirmations (~15 s) so a single glitch is ignored.
-        if (gauge_present && !grill::battery_charging) {
-            bool soc_low = (grill::battery_percentage > 0 &&
-                            grill::battery_percentage <= config::battery_cutoff_percent);
-            bool voltage_low = (grill::battery_millivolts > 0 &&
-                                grill::battery_millivolts <= config::battery_cutoff_millivolts);
-
-            if (soc_low || voltage_low) {
-                low_battery_confirmations++;
-            } else {
-                low_battery_confirmations = 0;
-            }
-
-            if (low_battery_confirmations >= 3) {
-                Serial.printf("Battery critically low (%d%%, %d mV) -> protective shutdown\n",
-                              grill::battery_percentage, grill::battery_millivolts);
-                record_off_reason("low_battery");
-                power.shutdown();
-            }
+        if(remote_power_off_requested()){ config::config_helper.save_off_reason("remote"); power.record_off_drain(); announce_offline(); power.shutdown(); }
+        bool read_ok = battery.read_battery();
+        if (evaluate_off_drain && read_ok && grill::battery_remaining_mah.load() > 0) {
+            power.evaluate_off_drain();
+            evaluate_off_drain = false;
         }
 
-        // SoC and charge flag change slowly; polling every 5 s is plenty and avoids
-        // an I2C transaction + CPU wakeup every second.
-        delay(5000);
+        // Switch off cleanly before an empty battery causes brownouts and reboot loops
+        if (low_battery.update(read_ok, grill::battery_percentage, grill::battery_millivolts, grill::battery_charging)) {
+            Serial.printf("Battery empty (%d%%, %d mV), switching off\n", grill::battery_percentage, grill::battery_millivolts);
+            grill::buzzer.beep(3, 300);
+            config::config_helper.save_off_reason("low_battery");
+            power.record_off_drain();
+            announce_offline();
+            power.shutdown();
+        }
+
+        AutoOffInputs inputs{};
+        uint32_t timeout;
+        {
+            SharedLock lock;
+            Probe* probes[] = {&grill::probe_1, &grill::probe_2, &grill::probe_3, &grill::probe_4,
+                               &grill::probe_5, &grill::probe_6, &grill::probe_7, &grill::probe_8};
+            for (int i = 0; i < 8; ++i) {
+                inputs.probe_connected[i] = probes[i]->connected;
+                inputs.probe_celsius[i] = probes[i]->celcius;
+            }
+            timeout = config::auto_off_minutes;
+        }
+        inputs.alarm = grill::alarm_sounding;
+        inputs.charging = grill::battery_charging;
+        uint32_t button = grill::last_button_ms.load();
+        inputs.button_activity = button != last_button;
+        last_button = button;
+        uint32_t now = millis();
+        AutoOffAction action = auto_off.update(now, timeout, inputs);
+        int32_t remaining = auto_off.seconds_left(now);
+        grill::auto_off_in_seconds.store(remaining);
+        if (action == AutoOffAction::Warn) {
+            grill::auto_off_warning.store(true);
+            grill::buzzer.beep(3, 300);
+            display.wake();
+        } else if (remaining < 0 || remaining > 60) {
+            grill::auto_off_warning.store(false);
+        }
+        if (action == AutoOffAction::Off) {
+            Serial.println("Auto-off: idle, switching off");
+            config::config_helper.save_off_reason("idle");
+            power.record_off_drain();
+            announce_offline();
+            power.shutdown();
+        }
+
+        delay(1000);
     }
 }
 
@@ -681,14 +778,15 @@ void task_screen(void* pvParameters) {
     Serial.println("Launching task :: SCREEN");
     delay(5);   //Give FreeRtos a chance to properly schedule the task
 
-    // Ensure LEDC PWM is configured before display.init() calls setScreenBrightness().
-    // task_battery also calls power.init() via power.startup(), but both tasks start
-    // concurrently — calling init() here eliminates the race without side effects.
-    power.init();
+    //pinMode(gpio::power_screen_backlight, OUTPUT);
+    //digitalWrite(gpio::power_screen_backlight, HIGH);
+
     display.init();
 
     for (;;) {
-        display.display_update();
+        if (!grill::shutting_down.load()) {
+            display.display_update();
+        }
         // Serial.println("screen update");
 
         delay(1000);
@@ -699,75 +797,60 @@ void task_screen(void* pvParameters) {
 // * Stack monitor
 // ***********************************
 
+void check_heap() {
+    multi_heap_info_t info;
+    heap_caps_get_info(&info, MALLOC_CAP_8BIT);
+
+    size_t used  = info.total_allocated_bytes;
+    size_t free  = info.total_free_bytes;
+    size_t total = used + free;
+
+    printf("Heap: used=%u free=%u total=%u min_free=%u\n",
+           used, free, total, info.minimum_free_bytes);
+}
+
+size_t get_task_stack_used(TaskHandle_t handle, size_t stackSizeBytes) {
+    size_t freeBytes = uxTaskGetStackHighWaterMark(handle) * sizeof(StackType_t);
+    return stackSizeBytes - freeBytes;
+}
+
 void task_stackmonitor(void* pvParameters) {
     Serial.println("Launching task :: STACK MONITOR");
     delay(5);   //Give FreeRtos a chance to properly schedule the task
 
-    float stack_free = 0;
-    float stack_used = 0;
+    size_t used = 0;
 
     for (;;) {
-         // The high water mark is the maximum value of stack that is still free
         // https://www.freertos.org/Why-FreeRTOS/FAQs/Memory-usage-boot-times-context#how-big-should-the-stack-be
+
+        Serial.println("|++++++++++++++ HEAP  +++++++++++++++|");
+        check_heap();
 
         Serial.println("|++++++++++++++ STACK +++++++++++++++|");
 
+        used = get_task_stack_used(task::alarmTask, task::alarmStackSize);
+        printf("ALARM stack used: %u/%u\n", used, task::alarmStackSize);
 
-        stack_free = (float)uxTaskGetStackHighWaterMark(task::alarmTask);
-        stack_used = task::alarmStackSize - stack_free;
-        Serial.print("ALARM stack used: ");
-        Serial.print(stack_used);
-        Serial.print("/");
-        Serial.println(task::alarmStackSize);
+        used = get_task_stack_used(task::batteryTask, task::batteryStackSize);
+        printf("BATTERY stack used: %u/%u\n", used, task::batteryStackSize);
 
-        stack_free = (float)uxTaskGetStackHighWaterMark(task::batteryTask);
-        stack_used = task::batteryStackSize - stack_free;
-        Serial.print("BATTERY stack used: ");
-        Serial.print(stack_used);
-        Serial.print("/");
-        Serial.println(task::batteryStackSize);
+        used = get_task_stack_used(task::mqttTask, task::mqttStackSize);
+        printf("MQTT stack used: %u/%u\n", used, task::mqttStackSize);
 
-        stack_free = (float)uxTaskGetStackHighWaterMark(task::mqttTask);
-        stack_used = task::mqttStackSize - stack_free;
-        Serial.print("MQTT stack used: ");
-        Serial.print(stack_used);
-        Serial.print("/");
-        Serial.println(task::mqttStackSize);
+        used = get_task_stack_used(task::powerbuttonTask, task::powerbuttonStackSize);
+        printf("POWERBUTTON stack used: %u/%u\n", used, task::powerbuttonStackSize);
 
-        stack_free = (float)uxTaskGetStackHighWaterMark(task::powerbuttonTask);
-        stack_used = task::powerbuttonStackSize - stack_free;
-        Serial.print("POWERBUTTON stack used: ");
-        Serial.print(stack_used);
-        Serial.print("/");
-        Serial.println(task::powerbuttonStackSize);
+        used = get_task_stack_used(task::probesTask, task::probesStackSize);
+        printf("PROBES stack used: %u/%u\n", used, task::probesStackSize);
 
-        stack_free = (float)uxTaskGetStackHighWaterMark(task::probesTask);
-        stack_used = task::probesStackSize - stack_free;
-        Serial.print("PROBES stack used: ");
-        Serial.print(stack_used);
-        Serial.print("/");
-        Serial.println(task::probesStackSize);
+        used = get_task_stack_used(task::screenTask, task::screenStackSize);
+        printf("SCREEN stack used: %u/%u\n", used, task::screenStackSize);
 
-        stack_free = (float)uxTaskGetStackHighWaterMark(task::screenTask);
-        stack_used = task::screenStackSize - stack_free;
-        Serial.print("SCREEN stack used: ");
-        Serial.print(stack_used);
-        Serial.print("/");
-        Serial.println(task::screenStackSize);
+        used = get_task_stack_used(task::webserverTask, task::webserverStackSize);
+        printf("WEBSERVER stack used: %u/%u\n", used, task::webserverStackSize);
 
-        stack_free = (float)uxTaskGetStackHighWaterMark(task::webserverTask);
-        stack_used = task::webserverStackSize - stack_free;
-        Serial.print("WEBSERVER stack used: ");
-        Serial.print(stack_used);
-        Serial.print("/");
-        Serial.println(task::webserverStackSize);
-
-        stack_free = (float)uxTaskGetStackHighWaterMark(task::stackmonitorTask);
-        stack_used = task::stackmonitorStackSize - stack_free;
-        Serial.print("STACKMONITOR stack used: ");
-        Serial.print(stack_used);
-        Serial.print("/");
-        Serial.println(task::stackmonitorStackSize);
+        used = get_task_stack_used(task::stackmonitorTask, task::stackmonitorStackSize);
+        printf("STACKMONITOR stack used: %u/%u\n", used, task::stackmonitorStackSize);
 
         delay(5000);
     }

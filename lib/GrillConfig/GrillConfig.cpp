@@ -8,6 +8,7 @@
 #include <nvs_flash.h>
 
 #include "Buzzer.h"
+#include "Display.h"
 #include "Network.h"
 
 #include "Config.h"
@@ -16,6 +17,7 @@
 #include "Opengrill.h"
 #include "Power.h"
 #include "Probe.h"
+#include "SharedLock.h"
 #include "Util.h"
 
 UUID uuid_generator;
@@ -48,39 +50,40 @@ void GrillConfig::load_settings(){
     // * Read from nvs
     // ***********************************
     // Grill
-    config::grill_name                = config::settings_storage.getString("grill_name", "Free-Grilly");
+    config::grill_name                = config::settings_storage.getString("grill_name", "Grilly+");
     config::grill_uuid                = config::settings_storage.getString("grill_uuid", "");
 
-    config::temperature_unit          = config::settings_storage.getString("temp_unit", "celcius");
+    config::temperature_unit          = config::settings_storage.getString("temp_unit");
     config::beep_enabled              = config::settings_storage.getBool("beep_enabled");
     config::beep_on_ready             = config::settings_storage.getBool("beep_on_ready");
     config::beep_outside_target       = config::settings_storage.getBool("beep_out_targ");
+    config::cucaracha_enabled         = config::settings_storage.getBool("cucaracha", false);
     config::beep_volume               = config::settings_storage.getInt("beep_volume");
     config::beep_degrees_before       = config::settings_storage.getInt("beep_before");
 
     config::screen_timeout_minutes    = config::settings_storage.getInt("screen_to_mins");
-    config::backlight_timeout_minutes = config::settings_storage.getInt("backl_to_mins");
-
-    // One-time migration: BattloXX commit 6f500e6 changed the backlight default from 0 to 3.
-    // OTA installs that got that default keep 3 in NVS even after the code default was reverted.
-    // Reset to 0 once if the value is still 3 and we have not already migrated this device.
-    if (!config::settings_storage.isKey("backl_migr_v1")) {
-        if (config::backlight_timeout_minutes == 3) {
-            config::backlight_timeout_minutes = 0;
-            config::settings_storage.putInt("backl_to_mins", 0);
-        }
-        config::settings_storage.putBool("backl_migr_v1", true);
-    }
+    config::backlight_timeout_minutes = config::settings_storage.getInt("backl_to_mins", 2);
 
     config::backlight_brightness      = config::settings_storage.getInt("backl_bright", 5);
-
-    config::power_saving              = config::settings_storage.getBool("power_saving", false);
+    config::power_saving              = config::settings_storage.getBool("power_saving", true);
+    config::auto_off_minutes = config::settings_storage.getInt("auto_off_min", 30);
+    config::publish_interval_seconds = config::settings_storage.getInt("pub_int_s", 5);
+    if (!config::settings_storage.isKey("ps_v2")) {
+        config::power_saving = true;
+        if (config::backlight_timeout_minutes == 0) config::backlight_timeout_minutes = 2;
+        config::settings_storage.putBool("power_saving", config::power_saving);
+        config::settings_storage.putInt("backl_to_mins", config::backlight_timeout_minutes);
+        config::settings_storage.putBool("ps_v2", true);
+    }
 
     config::opengrill_server          = config::settings_storage.getString("opengrill_srv");
 
     config::mqtt_broker               = config::settings_storage.getString("mqtt_broker");
     config::mqtt_port                 = config::settings_storage.getInt("mqtt_port", 1883);
-    config::mqtt_topic                = config::settings_storage.getString("mqtt_topic", "free-grilly");
+    config::mqtt_json = config::settings_storage.getBool("mqtt_json", true);
+    config::loxone_host = config::settings_storage.getString("lox_host", "");
+    config::loxone_udp_port = config::settings_storage.getInt("lox_port", 7000);
+    config::mqtt_topic                = config::settings_storage.getString("mqtt_topic", "grilly-plus");
     config::mqtt_user                 = config::settings_storage.getString("mqtt_user");
     config::mqtt_password             = config::settings_storage.getString("mqtt_password");
 
@@ -96,6 +99,7 @@ void GrillConfig::load_settings(){
     // shorter keys since keys should max be 15 chars
     config::local_ap_ssid             = config::settings_storage.getString("l_ap_ssid", "");
     config::local_ap_password         = config::settings_storage.getString("l_ap_password", "");
+    config::admin_password            = config::settings_storage.getString("admin_pw", "");
 
     config::local_ap_ip               = config::settings_storage.getString("l_ap_ip", local_ap_ip_default);
     config::local_ap_subnet           = config::settings_storage.getString("l_ap_subnet", local_ap_subnet_default);
@@ -109,46 +113,61 @@ void GrillConfig::load_settings(){
 void GrillConfig::save_settings(){
     Serial.println("Saving settings");
 
-    config::settings_storage.putString("grill_name", config::grill_name);
+    bool reload_wifi, reload_local_ap;
+    {
+        // Only the NVS part runs under the shared lock, the wifi/ap restart below must run without it
+        SharedLock lock;
 
-    Serial.println("check if reload is needed");
-    bool reload_wifi     = check_wifi_reload_needed();
-    bool reload_local_ap = check_local_ap_reload_needed();
+        config::settings_storage.putString("grill_name", config::grill_name);
 
-    config::settings_storage.putString("temp_unit", config::temperature_unit);
-    config::settings_storage.putBool("beep_enabled", config::beep_enabled);
-    config::settings_storage.putBool("beep_on_ready", config::beep_on_ready);
-    config::settings_storage.putBool("beep_out_targ", config::beep_outside_target);
-    config::settings_storage.putInt("beep_volume", config::beep_volume);
-    config::settings_storage.putInt("beep_before", config::beep_degrees_before);
-    config::settings_storage.putInt("screen_to_mins", config::screen_timeout_minutes);
-    config::settings_storage.putInt("backl_to_mins", config::backlight_timeout_minutes);
-    config::settings_storage.putInt("backl_bright", config::backlight_brightness);
-    config::settings_storage.putBool("power_saving", config::power_saving);
+        Serial.println("check if reload is needed");
+        reload_wifi     = check_wifi_reload_needed();
+        reload_local_ap = check_local_ap_reload_needed();
 
-    config::settings_storage.putString("opengrill_srv", config::opengrill_server);
+        config::settings_storage.putString("temp_unit", config::temperature_unit);
+        config::settings_storage.putBool("beep_enabled", config::beep_enabled);
+        config::settings_storage.putBool("beep_on_ready", config::beep_on_ready);
+        config::settings_storage.putBool("beep_out_targ", config::beep_outside_target);
+        config::settings_storage.putBool("cucaracha", config::cucaracha_enabled);
+        config::settings_storage.putInt("beep_volume", config::beep_volume);
+        config::settings_storage.putInt("beep_before", config::beep_degrees_before);
+        config::settings_storage.putInt("screen_to_mins", config::screen_timeout_minutes);
+        config::settings_storage.putInt("backl_to_mins", config::backlight_timeout_minutes);
+        config::settings_storage.putInt("backl_bright", config::backlight_brightness);
+        config::settings_storage.putBool("power_saving", config::power_saving);
+        config::settings_storage.putInt("auto_off_min", config::auto_off_minutes);
+        config::settings_storage.putInt("pub_int_s", config::publish_interval_seconds);
 
-    config::settings_storage.putString("mqtt_broker", config::mqtt_broker);
-    config::settings_storage.putInt("mqtt_port", config::mqtt_port);
-    config::settings_storage.putString("mqtt_topic", config::mqtt_topic);
-    config::settings_storage.putString("mqtt_user", config::mqtt_user);
-    config::settings_storage.putString("mqtt_password", config::mqtt_password);
+        config::settings_storage.putString("opengrill_srv", config::opengrill_server);
 
-    config::settings_storage.putString("wifi_ssid", config::wifi_ssid);
-    config::settings_storage.putString("wifi_password", config::wifi_password);
-    config::settings_storage.putString("wifi_ip", config::wifi_ip);
-    config::settings_storage.putString("wifi_subnet", config::wifi_subnet);
-    config::settings_storage.putString("wifi_gateway", config::wifi_gateway);
-    config::settings_storage.putString("wifi_dns", config::wifi_dns);
+        config::settings_storage.putString("mqtt_broker", config::mqtt_broker);
+        config::settings_storage.putInt("mqtt_port", config::mqtt_port);
+    config::settings_storage.putBool("mqtt_json", config::mqtt_json);
+    config::settings_storage.putString("lox_host", config::loxone_host);
+    config::settings_storage.putInt("lox_port", config::loxone_udp_port);
+        config::settings_storage.putString("mqtt_topic", config::mqtt_topic);
+        config::settings_storage.putString("mqtt_user", config::mqtt_user);
+        config::settings_storage.putString("mqtt_password", config::mqtt_password);
 
-    config::settings_storage.putString("l_ap_ssid", config::local_ap_ssid);
-    config::settings_storage.putString("l_ap_password", config::local_ap_password);
-    config::settings_storage.putString("l_ap_ip", config::local_ap_ip);
-    config::settings_storage.putString("l_ap_subnet", config::local_ap_subnet);
-    config::settings_storage.putString("l_ap_gateway", config::local_ap_gateway);
+        config::settings_storage.putString("wifi_ssid", config::wifi_ssid);
+        config::settings_storage.putString("wifi_password", config::wifi_password);
+        config::settings_storage.putString("wifi_ip", config::wifi_ip);
+        config::settings_storage.putString("wifi_subnet", config::wifi_subnet);
+        config::settings_storage.putString("wifi_gateway", config::wifi_gateway);
+        config::settings_storage.putString("wifi_dns", config::wifi_dns);
+
+        config::settings_storage.putString("l_ap_ssid", config::local_ap_ssid);
+        config::settings_storage.putString("l_ap_password", config::local_ap_password);
+        config::settings_storage.putString("admin_pw", config::admin_password);
+        config::settings_storage.putString("l_ap_ip", config::local_ap_ip);
+        config::settings_storage.putString("l_ap_subnet", config::local_ap_subnet);
+        config::settings_storage.putString("l_ap_gateway", config::local_ap_gateway);
+    }
 
     grill::buzzer.set_volume(config::beep_volume);
-    power.setScreenBrightness(config::backlight_brightness);
+    // Wake the display with the new brightness and restart the backlight/screen timeouts, otherwise
+    // a timed out backlight is switched off again within a second
+    display.wake();
 
     if(reload_wifi){
         connect_to_wifi();
@@ -157,17 +176,22 @@ void GrillConfig::save_settings(){
         start_local_ap();
     }
 
-    if(config::mqtt_broker != ""){
-        config::mqtt_client.setup(config::mqtt_broker, config::mqtt_port);
-        config::mqtt_client.publish_settings();
-    }
-
-    if(config::opengrill_server != ""){
-        config::opengrill_client.setup(config::opengrill_server, config::opengrill_port);
-        config::opengrill_client.publish_grill();
-    }
+    // The mqtt and opengrill tasks own their clients, they pick up changed connection settings and
+    // publish on their next loop. This can run from the web task or inside an mqtt callback.
+    config::mqtt_client.request_publish_settings();
+    config::opengrill_client.request_publish_grill();
 
     GrillConfig::print_settings();
+}
+
+// Random password without characters that are easy to mix up on the screen (0/O, 1/l/I)
+String generate_password(int length){
+    const char characters[] = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    String password = "";
+    for(int i = 0; i < length; i++){
+        password += characters[esp_random() % (sizeof(characters) - 1)];
+    }
+    return password;
 }
 
 void GrillConfig::initialize_settings(){
@@ -195,24 +219,30 @@ void GrillConfig::initialize_settings(){
     // * Store initial values
     // ***********************************
 
-    config::settings_storage.putString("grill_name", "Free-Grilly");
+    config::settings_storage.putString("grill_name", "Grilly+");
     config::settings_storage.putString("grill_uuid", config::grill_uuid);
 
     config::settings_storage.putString("temp_unit", config::temperature_unit);
     config::settings_storage.putBool("beep_enabled", config::beep_enabled);
     config::settings_storage.putBool("beep_on_ready", config::beep_on_ready);
     config::settings_storage.putBool("beep_out_targ", config::beep_outside_target);
+    config::settings_storage.putBool("cucaracha", config::cucaracha_enabled);
     config::settings_storage.putInt("beep_volume", config::beep_volume);
     config::settings_storage.putInt("beep_before", config::beep_degrees_before);
     config::settings_storage.putInt("screen_to_mins", config::screen_timeout_minutes);
     config::settings_storage.putInt("backl_to_mins", config::backlight_timeout_minutes);
     config::settings_storage.putInt("backl_bright", config::backlight_brightness);
     config::settings_storage.putBool("power_saving", config::power_saving);
+    config::settings_storage.putInt("auto_off_min", config::auto_off_minutes);
+    config::settings_storage.putInt("pub_int_s", config::publish_interval_seconds);
 
     config::settings_storage.putString("opengrill_srv", config::opengrill_server);
 
     config::settings_storage.putString("mqtt_broker", config::mqtt_broker);
     config::settings_storage.putInt("mqtt_port", config::mqtt_port);
+    config::settings_storage.putBool("mqtt_json", config::mqtt_json);
+    config::settings_storage.putString("lox_host", config::loxone_host);
+    config::settings_storage.putInt("lox_port", config::loxone_udp_port);
     config::settings_storage.putString("mqtt_topic", config::mqtt_topic);
     config::settings_storage.putString("mqtt_user", config::mqtt_user);
     config::settings_storage.putString("mqtt_password", config::mqtt_password);
@@ -225,7 +255,11 @@ void GrillConfig::initialize_settings(){
     config::settings_storage.putString("wifi_dns", wifi_dns_default);
 
     config::settings_storage.putString("l_ap_ssid", config::local_ap_ssid);
-    config::settings_storage.putString("l_ap_password", "");
+    // New and factory reset devices get a generated local ap password instead of an open ap, it is
+    // shown on the info screen. Devices that are upgraded never run this and keep their password.
+    config::local_ap_password = generate_password(8);
+    config::settings_storage.putString("l_ap_password", config::local_ap_password);
+    config::settings_storage.putString("admin_pw", "");
     config::settings_storage.putString("l_ap_ip", local_ap_ip_default);
     config::settings_storage.putString("l_ap_subnet", local_ap_subnet_default);
     config::settings_storage.putString("l_ap_gateway", local_ap_gateway_default);
@@ -236,6 +270,7 @@ void GrillConfig::initialize_settings(){
 }
 
 void GrillConfig::print_settings(){
+    SharedLock lock;    // Prints the shared config Strings
 
     Serial.println(" ");
     Serial.println("|++++++++++ NVRAM Settings ++++++++++|");
@@ -254,6 +289,8 @@ void GrillConfig::print_settings(){
     Serial.println(config::beep_on_ready);
     Serial.print("-- beep_outside_target: ");
     Serial.println(config::beep_outside_target);
+    Serial.print("-- cucaracha_enabled: ");
+    Serial.println(config::cucaracha_enabled);
     Serial.print("-- beep_volume: ");
     Serial.println(config::beep_volume);
     Serial.print("-- beep_degrees_before: ");
@@ -266,6 +303,8 @@ void GrillConfig::print_settings(){
     Serial.println(config::backlight_brightness);
     Serial.print("-- power_saving: ");
     Serial.println(config::power_saving);
+    Serial.print("-- auto_off_minutes: "); Serial.println(config::auto_off_minutes);
+    Serial.print("-- publish_interval_seconds: "); Serial.println(config::publish_interval_seconds);
 
     Serial.print("-- opengrill_server: ");
     Serial.println(config::opengrill_server);
@@ -274,6 +313,7 @@ void GrillConfig::print_settings(){
     Serial.println(config::mqtt_broker);
     Serial.print("-- mqtt_port: ");
     Serial.println(config::mqtt_port);
+    Serial.printf("-- mqtt_json: %d; loxone_host: %s; loxone_udp_port: %d\n", config::mqtt_json, config::loxone_host.c_str(), config::loxone_udp_port);
     Serial.print("-- mqtt_topic: ");
     Serial.println(config::mqtt_topic);
     Serial.print("-- mqtt_user: ");
@@ -319,86 +359,103 @@ void GrillConfig::load_probes(){
     int kohm    = 0;
     int beta    = 0;
     int temp    = 0;
+    float offset = 0;
 
     type = config::settings_storage.getString("p1_type");
     name = config::settings_storage.getString("p1_name", "Probe 1");
     kohm = config::settings_storage.getInt("p1_ref_kohm");
     temp = config::settings_storage.getInt("p1_ref_temp");
     beta = config::settings_storage.getInt("p1_ref_beta");
+    offset = config::settings_storage.getFloat("p1_offset", 0.0f);
     grill::probe_1.target_temperature = config::settings_storage.getFloat("p1_target_temp");
     grill::probe_1.minimum_temperature = config::settings_storage.getFloat("p1_min_temp");
     grill::probe_1.set_type(type, kohm, temp, beta);
     grill::probe_1.set_name(name);
+    grill::probe_1.set_offset(offset);
 
     type = config::settings_storage.getString("p2_type");
     name = config::settings_storage.getString("p2_name", "Probe 2");
     kohm = config::settings_storage.getInt("p2_ref_kohm");
     temp = config::settings_storage.getInt("p2_ref_temp");
     beta = config::settings_storage.getInt("p2_ref_beta");
+    offset = config::settings_storage.getFloat("p2_offset", 0.0f);
     grill::probe_2.target_temperature = config::settings_storage.getFloat("p2_target_temp");
     grill::probe_2.minimum_temperature = config::settings_storage.getFloat("p2_min_temp");
     grill::probe_2.set_type(type, kohm, temp, beta);
     grill::probe_2.set_name(name);
+    grill::probe_2.set_offset(offset);
 
     type = config::settings_storage.getString("p3_type");
     name = config::settings_storage.getString("p3_name", "Probe 3");
     kohm = config::settings_storage.getInt("p3_ref_kohm");
     temp = config::settings_storage.getInt("p3_ref_temp");
     beta = config::settings_storage.getInt("p3_ref_beta");
+    offset = config::settings_storage.getFloat("p3_offset", 0.0f);
     grill::probe_3.target_temperature = config::settings_storage.getFloat("p3_target_temp");
     grill::probe_3.minimum_temperature = config::settings_storage.getFloat("p3_min_temp");
     grill::probe_3.set_type(type, kohm, temp, beta);
     grill::probe_3.set_name(name);
+    grill::probe_3.set_offset(offset);
 
     type = config::settings_storage.getString("p4_type");
     name = config::settings_storage.getString("p4_name", "Probe 4");
     kohm = config::settings_storage.getInt("p4_ref_kohm");
     temp = config::settings_storage.getInt("p4_ref_temp");
     beta = config::settings_storage.getInt("p4_ref_beta");
+    offset = config::settings_storage.getFloat("p4_offset", 0.0f);
     grill::probe_4.target_temperature = config::settings_storage.getFloat("p4_target_temp");
     grill::probe_4.minimum_temperature = config::settings_storage.getFloat("p4_min_temp");
     grill::probe_4.set_type(type, kohm, temp, beta);
     grill::probe_4.set_name(name);
+    grill::probe_4.set_offset(offset);
 
     type = config::settings_storage.getString("p5_type");
     name = config::settings_storage.getString("p5_name", "Probe 5");
     kohm = config::settings_storage.getInt("p5_ref_kohm");
     temp = config::settings_storage.getInt("p5_ref_temp");
     beta = config::settings_storage.getInt("p5_ref_beta");
+    offset = config::settings_storage.getFloat("p5_offset", 0.0f);
     grill::probe_5.target_temperature = config::settings_storage.getFloat("p5_target_temp");
     grill::probe_5.minimum_temperature = config::settings_storage.getFloat("p5_min_temp");
     grill::probe_5.set_type(type, kohm, temp, beta);
     grill::probe_5.set_name(name);
+    grill::probe_5.set_offset(offset);
 
     type = config::settings_storage.getString("p6_type");
     name = config::settings_storage.getString("p6_name", "Probe 6");
     kohm = config::settings_storage.getInt("p6_ref_kohm");
     temp = config::settings_storage.getInt("p6_ref_temp");
     beta = config::settings_storage.getInt("p6_ref_beta");
+    offset = config::settings_storage.getFloat("p6_offset", 0.0f);
     grill::probe_6.target_temperature = config::settings_storage.getFloat("p6_target_temp");
     grill::probe_6.minimum_temperature = config::settings_storage.getFloat("p6_min_temp");
     grill::probe_6.set_type(type, kohm, temp, beta);
     grill::probe_6.set_name(name);
+    grill::probe_6.set_offset(offset);
 
     type = config::settings_storage.getString("p7_type");
     name = config::settings_storage.getString("p7_name", "Probe 7");
     kohm = config::settings_storage.getInt("p7_ref_kohm");
     temp = config::settings_storage.getInt("p7_ref_temp");
     beta = config::settings_storage.getInt("p7_ref_beta");
+    offset = config::settings_storage.getFloat("p7_offset", 0.0f);
     grill::probe_7.target_temperature = config::settings_storage.getFloat("p7_target_temp");
     grill::probe_7.minimum_temperature = config::settings_storage.getFloat("p7_min_temp");
     grill::probe_7.set_type(type, kohm, temp, beta);
     grill::probe_7.set_name(name);
+    grill::probe_7.set_offset(offset);
 
     type = config::settings_storage.getString("p8_type");
     name = config::settings_storage.getString("p8_name", "Probe 8");
     kohm = config::settings_storage.getInt("p8_ref_kohm");
     temp = config::settings_storage.getInt("p8_ref_temp");
     beta = config::settings_storage.getInt("p8_ref_beta");
+    offset = config::settings_storage.getFloat("p8_offset", 0.0f);
     grill::probe_8.target_temperature = config::settings_storage.getFloat("p8_target_temp");
     grill::probe_8.minimum_temperature = config::settings_storage.getFloat("p8_min_temp");
     grill::probe_8.set_type(type, kohm, temp, beta);
     grill::probe_8.set_name(name);
+    grill::probe_8.set_offset(offset);
 
     GrillConfig::print_probes();
 }
@@ -406,78 +463,85 @@ void GrillConfig::load_probes(){
 void GrillConfig::save_probes(){
     Serial.println("Saving probes");
 
-    // We can take the base values from the object since we already supply this in the constructor
-    config::settings_storage.putString("p1_type", grill::probe_1.type);
-    config::settings_storage.putString("p1_name", grill::probe_1.name);
-    config::settings_storage.putInt("p1_ref_kohm", grill::probe_1.reference_kohm);
-    config::settings_storage.putInt("p1_ref_beta", grill::probe_1.reference_beta);
-    config::settings_storage.putInt("p1_ref_temp", grill::probe_1.reference_celcius);
-    config::settings_storage.putFloat("p1_target_temp", grill::probe_1.target_temperature);
-    config::settings_storage.putFloat("p1_min_temp", grill::probe_1.minimum_temperature);
+    {
+        SharedLock lock;    // Reads the probe names and types
+        // We can take the base values from the object since we already supply this in the constructor
+        config::settings_storage.putString("p1_type", grill::probe_1.type);
+        config::settings_storage.putString("p1_name", grill::probe_1.name);
+        config::settings_storage.putInt("p1_ref_kohm", grill::probe_1.reference_kohm);
+        config::settings_storage.putInt("p1_ref_beta", grill::probe_1.reference_beta);
+        config::settings_storage.putInt("p1_ref_temp", grill::probe_1.reference_celcius);
+        config::settings_storage.putFloat("p1_target_temp", grill::probe_1.target_temperature);
+        config::settings_storage.putFloat("p1_min_temp", grill::probe_1.minimum_temperature);
+        config::settings_storage.putFloat("p1_offset", grill::probe_1.offset_celcius);
 
-    config::settings_storage.putString("p2_type", grill::probe_2.type);
-    config::settings_storage.putString("p2_name", grill::probe_2.name);
-    config::settings_storage.putInt("p2_ref_kohm", grill::probe_2.reference_kohm);
-    config::settings_storage.putInt("p2_ref_beta", grill::probe_2.reference_beta);
-    config::settings_storage.putInt("p2_ref_temp", grill::probe_2.reference_celcius);
-    config::settings_storage.putFloat("p2_target_temp", grill::probe_2.target_temperature);
-    config::settings_storage.putFloat("p2_min_temp", grill::probe_2.minimum_temperature);
+        config::settings_storage.putString("p2_type", grill::probe_2.type);
+        config::settings_storage.putString("p2_name", grill::probe_2.name);
+        config::settings_storage.putInt("p2_ref_kohm", grill::probe_2.reference_kohm);
+        config::settings_storage.putInt("p2_ref_beta", grill::probe_2.reference_beta);
+        config::settings_storage.putInt("p2_ref_temp", grill::probe_2.reference_celcius);
+        config::settings_storage.putFloat("p2_target_temp", grill::probe_2.target_temperature);
+        config::settings_storage.putFloat("p2_min_temp", grill::probe_2.minimum_temperature);
+        config::settings_storage.putFloat("p2_offset", grill::probe_2.offset_celcius);
 
-    config::settings_storage.putString("p3_type", grill::probe_3.type);
-    config::settings_storage.putString("p3_name", grill::probe_3.name);
-    config::settings_storage.putInt("p3_ref_kohm", grill::probe_3.reference_kohm);
-    config::settings_storage.putInt("p3_ref_beta", grill::probe_3.reference_beta);
-    config::settings_storage.putInt("p3_ref_temp", grill::probe_3.reference_celcius);
-    config::settings_storage.putFloat("p3_target_temp", grill::probe_3.target_temperature);
-    config::settings_storage.putFloat("p3_min_temp", grill::probe_3.minimum_temperature);
+        config::settings_storage.putString("p3_type", grill::probe_3.type);
+        config::settings_storage.putString("p3_name", grill::probe_3.name);
+        config::settings_storage.putInt("p3_ref_kohm", grill::probe_3.reference_kohm);
+        config::settings_storage.putInt("p3_ref_beta", grill::probe_3.reference_beta);
+        config::settings_storage.putInt("p3_ref_temp", grill::probe_3.reference_celcius);
+        config::settings_storage.putFloat("p3_target_temp", grill::probe_3.target_temperature);
+        config::settings_storage.putFloat("p3_min_temp", grill::probe_3.minimum_temperature);
+        config::settings_storage.putFloat("p3_offset", grill::probe_3.offset_celcius);
 
-    config::settings_storage.putString("p4_type", grill::probe_4.type);
-    config::settings_storage.putString("p4_name", grill::probe_4.name);
-    config::settings_storage.putInt("p4_ref_kohm", grill::probe_4.reference_kohm);
-    config::settings_storage.putInt("p4_ref_beta", grill::probe_4.reference_beta);
-    config::settings_storage.putInt("p4_ref_temp", grill::probe_4.reference_celcius);
-    config::settings_storage.putFloat("p4_target_temp", grill::probe_4.target_temperature);
-    config::settings_storage.putFloat("p4_min_temp", grill::probe_4.minimum_temperature);
+        config::settings_storage.putString("p4_type", grill::probe_4.type);
+        config::settings_storage.putString("p4_name", grill::probe_4.name);
+        config::settings_storage.putInt("p4_ref_kohm", grill::probe_4.reference_kohm);
+        config::settings_storage.putInt("p4_ref_beta", grill::probe_4.reference_beta);
+        config::settings_storage.putInt("p4_ref_temp", grill::probe_4.reference_celcius);
+        config::settings_storage.putFloat("p4_target_temp", grill::probe_4.target_temperature);
+        config::settings_storage.putFloat("p4_min_temp", grill::probe_4.minimum_temperature);
+        config::settings_storage.putFloat("p4_offset", grill::probe_4.offset_celcius);
 
-    config::settings_storage.putString("p5_type", grill::probe_5.type);
-    config::settings_storage.putString("p5_name", grill::probe_5.name);
-    config::settings_storage.putInt("p5_ref_kohm", grill::probe_5.reference_kohm);
-    config::settings_storage.putInt("p5_ref_beta", grill::probe_5.reference_beta);
-    config::settings_storage.putInt("p5_ref_temp", grill::probe_5.reference_celcius);
-    config::settings_storage.putFloat("p5_target_temp", grill::probe_5.target_temperature);
-    config::settings_storage.putFloat("p5_min_temp", grill::probe_5.minimum_temperature);
+        config::settings_storage.putString("p5_type", grill::probe_5.type);
+        config::settings_storage.putString("p5_name", grill::probe_5.name);
+        config::settings_storage.putInt("p5_ref_kohm", grill::probe_5.reference_kohm);
+        config::settings_storage.putInt("p5_ref_beta", grill::probe_5.reference_beta);
+        config::settings_storage.putInt("p5_ref_temp", grill::probe_5.reference_celcius);
+        config::settings_storage.putFloat("p5_target_temp", grill::probe_5.target_temperature);
+        config::settings_storage.putFloat("p5_min_temp", grill::probe_5.minimum_temperature);
+        config::settings_storage.putFloat("p5_offset", grill::probe_5.offset_celcius);
 
-    config::settings_storage.putString("p6_type", grill::probe_6.type);
-    config::settings_storage.putString("p6_name", grill::probe_6.name);
-    config::settings_storage.putInt("p6_ref_kohm", grill::probe_6.reference_kohm);
-    config::settings_storage.putInt("p6_ref_beta", grill::probe_6.reference_beta);
-    config::settings_storage.putInt("p6_ref_temp", grill::probe_6.reference_celcius);
-    config::settings_storage.putFloat("p6_target_temp", grill::probe_6.target_temperature);
-    config::settings_storage.putFloat("p6_min_temp", grill::probe_6.minimum_temperature);
+        config::settings_storage.putString("p6_type", grill::probe_6.type);
+        config::settings_storage.putString("p6_name", grill::probe_6.name);
+        config::settings_storage.putInt("p6_ref_kohm", grill::probe_6.reference_kohm);
+        config::settings_storage.putInt("p6_ref_beta", grill::probe_6.reference_beta);
+        config::settings_storage.putInt("p6_ref_temp", grill::probe_6.reference_celcius);
+        config::settings_storage.putFloat("p6_target_temp", grill::probe_6.target_temperature);
+        config::settings_storage.putFloat("p6_min_temp", grill::probe_6.minimum_temperature);
+        config::settings_storage.putFloat("p6_offset", grill::probe_6.offset_celcius);
 
-    config::settings_storage.putString("p7_type", grill::probe_7.type);
-    config::settings_storage.putString("p7_name", grill::probe_7.name);
-    config::settings_storage.putInt("p7_ref_kohm", grill::probe_7.reference_kohm);
-    config::settings_storage.putInt("p7_ref_beta", grill::probe_7.reference_beta);
-    config::settings_storage.putInt("p7_ref_temp", grill::probe_7.reference_celcius);
-    config::settings_storage.putFloat("p7_target_temp", grill::probe_7.target_temperature);
-    config::settings_storage.putFloat("p7_min_temp", grill::probe_7.minimum_temperature);
+        config::settings_storage.putString("p7_type", grill::probe_7.type);
+        config::settings_storage.putString("p7_name", grill::probe_7.name);
+        config::settings_storage.putInt("p7_ref_kohm", grill::probe_7.reference_kohm);
+        config::settings_storage.putInt("p7_ref_beta", grill::probe_7.reference_beta);
+        config::settings_storage.putInt("p7_ref_temp", grill::probe_7.reference_celcius);
+        config::settings_storage.putFloat("p7_target_temp", grill::probe_7.target_temperature);
+        config::settings_storage.putFloat("p7_min_temp", grill::probe_7.minimum_temperature);
+        config::settings_storage.putFloat("p7_offset", grill::probe_7.offset_celcius);
 
-    config::settings_storage.putString("p8_type", grill::probe_8.type);
-    config::settings_storage.putString("p8_name", grill::probe_8.name);
-    config::settings_storage.putInt("p8_ref_kohm", grill::probe_8.reference_kohm);
-    config::settings_storage.putInt("p8_ref_beta", grill::probe_8.reference_beta);
-    config::settings_storage.putInt("p8_ref_temp", grill::probe_8.reference_celcius);
-    config::settings_storage.putFloat("p8_target_temp", grill::probe_8.target_temperature);
-    config::settings_storage.putFloat("p8_min_temp", grill::probe_8.minimum_temperature);
-
-    if(config::mqtt_broker != ""){
-        config::mqtt_client.publish_grill();
+        config::settings_storage.putString("p8_type", grill::probe_8.type);
+        config::settings_storage.putString("p8_name", grill::probe_8.name);
+        config::settings_storage.putInt("p8_ref_kohm", grill::probe_8.reference_kohm);
+        config::settings_storage.putInt("p8_ref_beta", grill::probe_8.reference_beta);
+        config::settings_storage.putInt("p8_ref_temp", grill::probe_8.reference_celcius);
+        config::settings_storage.putFloat("p8_target_temp", grill::probe_8.target_temperature);
+        config::settings_storage.putFloat("p8_min_temp", grill::probe_8.minimum_temperature);
+        config::settings_storage.putFloat("p8_offset", grill::probe_8.offset_celcius);
     }
 
-    if(config::opengrill_server != ""){
-        config::opengrill_client.publish_probes();
-    }
+    // Published by the mqtt and opengrill tasks on their next loop
+    config::mqtt_client.request_publish_probes();
+    config::opengrill_client.request_publish_probes();
 
     GrillConfig::print_probes();
 }
@@ -493,6 +557,7 @@ void GrillConfig::initialize_probes(){
     config::settings_storage.putInt("p1_ref_temp", grill::probe_1.reference_celcius);
     config::settings_storage.putFloat("p1_min_temp", grill::probe_1.minimum_temperature);
     config::settings_storage.putFloat("p1_target_temp", grill::probe_1.target_temperature);
+    config::settings_storage.putFloat("p1_offset", grill::probe_1.offset_celcius);
 
     config::settings_storage.putString("p2_type", "grilleye_iris");
     config::settings_storage.putString("p2_name", "Probe 2");
@@ -501,6 +566,7 @@ void GrillConfig::initialize_probes(){
     config::settings_storage.putInt("p2_ref_temp", grill::probe_2.reference_celcius);
     config::settings_storage.putFloat("p2_min_temp", grill::probe_2.minimum_temperature);
     config::settings_storage.putFloat("p2_target_temp", grill::probe_2.target_temperature);
+    config::settings_storage.putFloat("p2_offset", grill::probe_2.offset_celcius);
 
     config::settings_storage.putString("p3_type", "grilleye_iris");
     config::settings_storage.putString("p3_name", "Probe 3");
@@ -509,6 +575,7 @@ void GrillConfig::initialize_probes(){
     config::settings_storage.putInt("p3_ref_temp", grill::probe_3.reference_celcius);
     config::settings_storage.putFloat("p3_min_temp", grill::probe_3.minimum_temperature);
     config::settings_storage.putFloat("p3_target_temp", grill::probe_3.target_temperature);
+    config::settings_storage.putFloat("p3_offset", grill::probe_3.offset_celcius);
 
     config::settings_storage.putString("p4_type", "grilleye_iris");
     config::settings_storage.putString("p4_name", "Probe 4");
@@ -517,6 +584,7 @@ void GrillConfig::initialize_probes(){
     config::settings_storage.putInt("p4_ref_temp", grill::probe_4.reference_celcius);
     config::settings_storage.putFloat("p4_min_temp", grill::probe_4.minimum_temperature);
     config::settings_storage.putFloat("p4_target_temp", grill::probe_4.target_temperature);
+    config::settings_storage.putFloat("p4_offset", grill::probe_4.offset_celcius);
 
     config::settings_storage.putString("p5_type", "grilleye_iris");
     config::settings_storage.putString("p5_name", "Probe 5");
@@ -525,6 +593,7 @@ void GrillConfig::initialize_probes(){
     config::settings_storage.putInt("p5_ref_temp", grill::probe_5.reference_celcius);
     config::settings_storage.putFloat("p5_min_temp", grill::probe_5.minimum_temperature);
     config::settings_storage.putFloat("p5_target_temp", grill::probe_5.target_temperature);
+    config::settings_storage.putFloat("p5_offset", grill::probe_5.offset_celcius);
 
     config::settings_storage.putString("p6_type", "grilleye_iris");
     config::settings_storage.putString("p6_name", "Probe 6");
@@ -533,6 +602,7 @@ void GrillConfig::initialize_probes(){
     config::settings_storage.putInt("p6_ref_temp", grill::probe_6.reference_celcius);
     config::settings_storage.putFloat("p6_min_temp", grill::probe_6.minimum_temperature);
     config::settings_storage.putFloat("p6_target_temp", grill::probe_6.target_temperature);
+    config::settings_storage.putFloat("p6_offset", grill::probe_6.offset_celcius);
 
     config::settings_storage.putString("p7_type", "grilleye_iris");
     config::settings_storage.putString("p7_name", "Probe 7");
@@ -541,6 +611,7 @@ void GrillConfig::initialize_probes(){
     config::settings_storage.putInt("p7_ref_temp", grill::probe_7.reference_celcius);
     config::settings_storage.putFloat("p7_min_temp", grill::probe_7.minimum_temperature);
     config::settings_storage.putFloat("p7_target_temp", grill::probe_7.target_temperature);
+    config::settings_storage.putFloat("p7_offset", grill::probe_7.offset_celcius);
 
     config::settings_storage.putString("p8_type", "grilleye_iris");
     config::settings_storage.putString("p8_name", "Probe 8");
@@ -549,6 +620,7 @@ void GrillConfig::initialize_probes(){
     config::settings_storage.putInt("p8_ref_temp", grill::probe_8.reference_celcius);
     config::settings_storage.putFloat("p8_min_temp", grill::probe_8.minimum_temperature);
     config::settings_storage.putFloat("p8_target_temp", grill::probe_8.target_temperature);
+    config::settings_storage.putFloat("p8_offset", grill::probe_8.offset_celcius);
 }
 
 void GrillConfig::print_probes(){
@@ -560,6 +632,7 @@ void GrillConfig::print_probes(){
     int   kohm   = 0;
     int   beta   = 0;
     int   temp   = 0;
+    float offset = 0;
 
     Serial.println("|++++++++++ PROBE Settings ++++++++++|");
 
@@ -570,7 +643,8 @@ void GrillConfig::print_probes(){
     kohm   = config::settings_storage.getInt("p1_ref_kohm");
     temp   = config::settings_storage.getInt("p1_ref_temp");
     beta   = config::settings_storage.getInt("p1_ref_beta");
-    Serial.printf("Probe 1 :: %s :: %f %f - %s %d %d %d", name, target, min, type, kohm, temp, beta);
+    offset = config::settings_storage.getFloat("p1_offset", 0.0f);
+    Serial.printf("Probe 1 :: %s :: %f %f - %s %d %d %d - offset %f\n", name.c_str(), target, min, type.c_str(), kohm, temp, beta, offset);
     Serial.println("");
 
     target = config::settings_storage.getFloat("p2_target_temp");
@@ -580,7 +654,8 @@ void GrillConfig::print_probes(){
     kohm   = config::settings_storage.getInt("p2_ref_kohm");
     temp   = config::settings_storage.getInt("p2_ref_temp");
     beta   = config::settings_storage.getInt("p2_ref_beta");
-    Serial.printf("Probe 2 :: %s :: %f %f - %s %d %d %d", name, target, min, type, kohm, temp, beta);
+    offset = config::settings_storage.getFloat("p2_offset", 0.0f);
+    Serial.printf("Probe 2 :: %s :: %f %f - %s %d %d %d - offset %f\n", name.c_str(), target, min, type.c_str(), kohm, temp, beta, offset);
     Serial.println("");
 
     target = config::settings_storage.getFloat("p3_target_temp");
@@ -590,7 +665,8 @@ void GrillConfig::print_probes(){
     kohm   = config::settings_storage.getInt("p3_ref_kohm");
     temp   = config::settings_storage.getInt("p3_ref_temp");
     beta   = config::settings_storage.getInt("p3_ref_beta");
-    Serial.printf("Probe 3 :: %s :: %f %f - %s %d %d %d", name, target, min, type, kohm, temp, beta);
+    offset = config::settings_storage.getFloat("p3_offset", 0.0f);
+    Serial.printf("Probe 3 :: %s :: %f %f - %s %d %d %d - offset %f\n", name.c_str(), target, min, type.c_str(), kohm, temp, beta, offset);
     Serial.println("");
 
     target = config::settings_storage.getFloat("p4_target_temp");
@@ -600,7 +676,8 @@ void GrillConfig::print_probes(){
     kohm   = config::settings_storage.getInt("p4_ref_kohm");
     temp   = config::settings_storage.getInt("p4_ref_temp");
     beta   = config::settings_storage.getInt("p4_ref_beta");
-    Serial.printf("Probe 4 :: %s :: %f %f - %s %d %d %d", name, target, min, type, kohm, temp, beta);
+    offset = config::settings_storage.getFloat("p4_offset", 0.0f);
+    Serial.printf("Probe 4 :: %s :: %f %f - %s %d %d %d - offset %f\n", name.c_str(), target, min, type.c_str(), kohm, temp, beta, offset);
     Serial.println("");
 
     target = config::settings_storage.getFloat("p5_target_temp");
@@ -610,7 +687,8 @@ void GrillConfig::print_probes(){
     kohm   = config::settings_storage.getInt("p5_ref_kohm");
     temp   = config::settings_storage.getInt("p5_ref_temp");
     beta   = config::settings_storage.getInt("p5_ref_beta");
-    Serial.printf("Probe 5 :: %s :: %f %f - %s %d %d %d", name, target, min, type, kohm, temp, beta);
+    offset = config::settings_storage.getFloat("p5_offset", 0.0f);
+    Serial.printf("Probe 5 :: %s :: %f %f - %s %d %d %d - offset %f\n", name.c_str(), target, min, type.c_str(), kohm, temp, beta, offset);
     Serial.println("");
 
     target = config::settings_storage.getFloat("p6_target_temp");
@@ -620,7 +698,8 @@ void GrillConfig::print_probes(){
     kohm   = config::settings_storage.getInt("p6_ref_kohm");
     temp   = config::settings_storage.getInt("p6_ref_temp");
     beta   = config::settings_storage.getInt("p6_ref_beta");
-    Serial.printf("Probe 6 :: %s :: %f %f - %s %d %d %d", name, target, min, type, kohm, temp, beta);
+    offset = config::settings_storage.getFloat("p6_offset", 0.0f);
+    Serial.printf("Probe 6 :: %s :: %f %f - %s %d %d %d - offset %f\n", name.c_str(), target, min, type.c_str(), kohm, temp, beta, offset);
     Serial.println("");
 
     target = config::settings_storage.getFloat("p7_target_temp");
@@ -630,7 +709,8 @@ void GrillConfig::print_probes(){
     kohm   = config::settings_storage.getInt("p7_ref_kohm");
     temp   = config::settings_storage.getInt("p7_ref_temp");
     beta   = config::settings_storage.getInt("p7_ref_beta");
-    Serial.printf("Probe 7 :: %s :: %f %f - %s %d %d %d", name, target, min, type, kohm, temp, beta);
+    offset = config::settings_storage.getFloat("p7_offset", 0.0f);
+    Serial.printf("Probe 7 :: %s :: %f %f - %s %d %d %d - offset %f\n", name.c_str(), target, min, type.c_str(), kohm, temp, beta, offset);
     Serial.println("");
 
     target = config::settings_storage.getFloat("p8_target_temp");
@@ -640,7 +720,8 @@ void GrillConfig::print_probes(){
     kohm   = config::settings_storage.getInt("p8_ref_kohm");
     temp   = config::settings_storage.getInt("p8_ref_temp");
     beta   = config::settings_storage.getInt("p8_ref_beta");
-    Serial.printf("Probe 8 :: %s :: %f %f - %s %d %d %d", name, target, min, type, kohm, temp, beta);
+    offset = config::settings_storage.getFloat("p8_offset", 0.0f);
+    Serial.printf("Probe 8 :: %s :: %f %f - %s %d %d %d - offset %f\n", name.c_str(), target, min, type.c_str(), kohm, temp, beta, offset);
     Serial.println("");
 
     Serial.println("|++++++++++ PROBE Settings ++++++++++|");
@@ -661,8 +742,15 @@ void GrillConfig::factory_reset() {
     config::settings_storage.putBool("initialized", false);
     Serial.println("Nvram erased");
 
+    // Written after the erase, or it would be wiped along with everything else
+    save_off_reason("factory_reset");
+
     Serial.println("Rebooting!");
     ESP.restart();
+}
+
+void GrillConfig::save_off_reason(const char* reason){
+    config::settings_storage.putString("off_reason", reason);
 }
 
 bool GrillConfig::check_wifi_reload_needed(){
