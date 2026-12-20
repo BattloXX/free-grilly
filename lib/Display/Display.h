@@ -32,6 +32,16 @@ public:
     *	@return true if screen page was switched
     */
    bool show_settings_page(void);
+    /**
+    *	@brief Turns the screen and backlight on with the current brightness and restarts their timeouts
+    *	@return true
+    */
+    bool wake(void);
+    /**
+    * 	@brief Puts the LCD controller into power-save mode before deep sleep
+    * 	@return true
+    */
+    bool sleep(void);
 
 
 
@@ -89,6 +99,16 @@ private:
     *	@return true
     */
     std::string get_connection_time(int connectedProbe);
+    /**
+    *	@brief Seconds until the probe reaches its target, -1 when unknown
+    *   @param connectedProbe probe number
+    */
+    int32_t get_eta(int connectedProbe);
+    /**
+    *	@brief Inverts a box over a probe label every other screen update while that probe's alarm sounds
+    *   @param connectedProbe probe number
+    */
+    void blink_label(int connectedProbe, int x, int y, int width, int height);
         /**
     *	@brief Subroutine to get the temperature  
     *   @param connectedProbe probe number
@@ -96,20 +116,8 @@ private:
     */
     float get_temp(int connectedProbe);
     /**
-    *   @brief Phase 2: get alarm flag for a probe
-    *   @param connectedProbe probe number
-    *   @return true if probe is in alarm state
-    */
-    bool get_alarm(int connectedProbe);
-    /**
-    *   @brief Phase 2: get ETA seconds for a probe
-    *   @param connectedProbe probe number
-    *   @return seconds to target, or -1 if unknown
-    */
-    long get_eta_seconds(int connectedProbe);
-    /**
     *	@brief Checks how many probes are connected
-    *	@return number of probes connected
+    *	@return number of probes connected 
     *   @return vector of connected probes
     */
     std::pair<int, std::vector<int>> get_connected_probes(void);

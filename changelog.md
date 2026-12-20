@@ -1,214 +1,165 @@
 # Changelog (firmware only)
 
-## 26.09.06
+## Unreleased
 
-### Fixed: battery drain while powered off
-- Power and backlight GPIOs now retain their inactive levels during ESP32 deep sleep,
-  preventing the probe, ADC, or display circuits from being re-enabled by floating pins.
-- The backlight is explicitly switched off before entering deep sleep.
-- Shutdown waits for the active-low power button to be released, preventing an immediate
-  EXT0 wake-up while the button is still held. GPIO35 remains the power-on/wake input.
-- Corrected the battery charging flag, which was previously inverted and prevented the
-  low-battery protection from reliably detecting discharge.
+## 26.12.20
+### New
+- Loxone HTTP/UDP and retained MQTT flat state, MQTT commands, optional full JSON, and authenticated remote power off with offline announcements
+- Auto-off after 30 idle minutes by default, with a 60-second audible/display warning, configurable timeout and API countdown
+- Configurable MQTT/Opengrill publishing interval (default 5 seconds)
+- About rates off-state battery drain and marks measurements shorter than 12 hours
 
-## 26.07.02
+### Fixes
+- Enable power saving by default and once for existing installations; default backlight timeout is 2 minutes
+- Alarms and early warnings wake the screen and backlight
 
-### Fixed: detail screen unreachable / device reboots on button press
-Root cause of "the probe detail page no longer opens on the device". `current_screen_page`
-is set by the power-button task at press time, but the screen task redraws independently
-every 1 s and re-reads the connected-probe list fresh each time — using the raw C++ array
-index (`operator[]`, no bounds check). If the probe count drops between the button press and
-the next redraw (loose probe contact, a transient sensor read miss), the detail page indexed
-past the end of the now-shorter list — undefined behaviour, which crashed the device. Since
-26.07.01 made fault resets *resume* instead of sleep, the crash showed up as an immediate
-reboot back to the overview screen — from the button, indistinguishable from "nothing
-happened, the detail page just doesn't open anymore".
+## 2026-11-17
+Battery fix for a grill that is empty after a few weeks switched off. Install it from Settings > Firmware updates with the `-ota.bin` file. Not yet hardware-tested.
 
-- `disp::display_update()` now re-checks the current page against the freshly-read probe
-  count before indexing into it, and falls back to the overview screen instead of reading
-  past the end of the list.
+### Fixes
+- Accidental wakes while switched off (noise on the power button) are filtered by a deep-sleep wake stub before the bootloader or app runs, keeping the power rails held off; they still count in `sleep_wakes_ignored`
+- Defined LCD idle levels, released I2C/UART, and isolated probe pins reduce leakage while switched off
 
-## 26.07.01-2
+### New
+- About shows the battery drain while switched off and the ignored wakes during that time, measured by the fuel gauge after at least one hour off; the last result survives restarts and firmware updates
+- `/api/grill` reports `off_drain_ua`, `off_hours`, `off_capacity_drop_mah`, `off_wakes_ignored`, and `battery_remaining_mah`
 
-### Fixed regular crashes/reboots (concurrent JSON access)
-Root cause of "the firmware still crashes regularly". All the JSON builders shared **one
-global `JsonDocument`**. It was mutated concurrently by three tasks — the web server
-(`/api/*`), the MQTT publisher and the Opengrill publisher (both publish every second) — and
-`save_settings()`/`save_probes()` re-entered it via `publish_*()` while handling a web POST.
-Concurrent `clear()`/`add()`/`serializeJson()` on a single ArduinoJson memory pool corrupts
-its heap → panic/reboot. Because 26.07.01 made fault resets *resume running* instead of going
-to sleep, this now shows up as a visible reboot rather than the device "turning itself off".
+## 2026-10-07.2
+Battery fixes. Install it from Settings > Firmware updates with the `-ota.bin` file.
 
-- **Each serializer now uses its own local `JsonDocument`** → fully reentrant and thread-safe
-  (the ESP32 heap allocator is itself thread-safe). No shared JSON state between tasks.
-- **`Probe::push_coarse` no longer puts a 360 B array on the probes-task stack** (made static);
-  it runs in a small-stacked task and could overflow it on the first coarse-buffer compaction
-  during a long cook.
-- **Bigger task stacks.** The alarm and probes tasks were only 1000 bytes — too tight for the
-  probes task's float/`log()` thermistor math. Raised (alarm 2048, probes/battery 3072 B).
+### Fixes
+- Less battery drain while switched off: the LCD controller is put to sleep, the buzzer pin is held low, and the display pins are no longer frozen in their active state during deep sleep
+- Switching off waits until the power button is released, so the grill can't wake straight back up
+- A wake from deep sleep without the button pressed goes straight back to sleep; About and `/api/grill` show how often that happened (`sleep_wakes`, `sleep_wakes_ignored`)
 
-## 26.07.01-1
+### New
+- Power saving (Settings > Power, off by default, also in the Android app): Wi-Fi sleeps between beacons, the CPU runs at 80 MHz, probes are read every second, and the setup hotspot turns off once the home network is connected (it comes back after 60 s without it)
+- MQTT and Opengrill wake up less often when no server is set
 
-### Web interface — Energy & Diagnostics on the About page
-- The device web UI (`/about`) now shows an **Energy** section (battery %, charging,
-  measured cell voltage) and a **Diagnostics** section (last restart reason, last power-off
-  reason) directly on the device, above the Authors. Reads the existing `/api/grill` fields
-  added in 26.07.01; no API or behavior change.
+## 2026-10-07
+Compatibility with the Free-Grilly Android app (BattloXX build). Install it from Settings > Firmware updates with the `-ota.bin` file.
 
-## 26.07.01
+### API and MQTT
+- `GET /api/events` streams the same status as `/api/grill` as Server-Sent Events once per second (one client; not advertised as the `events` capability yet)
+- `GET /api/grill` now reports `uptime_seconds` and a boot-unique `cook_session.id` once history data starts
+- `GET /api/info` advertises `cook_session`, `alarm_probe_mute`, and conditional `ota_auth` capabilities
+- `POST /api/probes/N/alarm/mute` mutes one sounding probe without stopping other probe alarms
 
-### The device no longer turns itself off unexpectedly
-Fix for "the thermometer switched itself off after ~1.5 h with the battery still over 80 %".
-The firmware has no auto-off timer and no battery cutoff — the real cause was that **any**
-unexpected reset (brownout from a WiFi TX current spike on an aging cell, watchdog, or a
-crash) hit the boot-time "hold the button to turn on" gate and, since the button wasn't held,
-went straight back into deep sleep. To the user that looks like a self-power-off.
+## 2026-09-28.2
+Temperature graphs and time to target. Install it from Settings > Firmware updates with the `-ota.bin` file.
 
-- **Reset-reason-aware boot gate.** The "hold the button ≥2 s to turn on" gate now applies
-  only to deliberate power-ons: a cold power-up (`ESP_RST_POWERON`) or a wake from our own
-  deep sleep (`ESP_RST_DEEPSLEEP`). After any fault reset (brownout/panic/watchdog/…) the
-  device **resumes running** instead of sleeping, so a transient fault self-recovers.
-- **Protective low-battery cutoff added.** The device now runs until powered off by the
-  button, and only shuts itself down to protect the cell when — while not charging — the
-  fuel-gauge SoC drops to ≤5 % (plausible, non-zero reading) or the measured cell voltage
-  drops to ≤3.2 V (backstop for a miscalibrated gauge). Requires ~15 s of consecutive
-  confirmations so a single I2C glitch can't power the device off.
-- **Power button is debounced.** GPIO35 is input-only with no internal pull; it is now
-  sampled with a short debounce so electrical noise (moisture/EMI) can no longer masquerade
-  as a 2-10 s press and trigger a shutdown.
-- **Shutdown/reset diagnostics.** The status API now reports `last_off_reason`
-  ("button"/"low_battery"/"boot_gate"), `last_reset_reason` (e.g. "brownout"/"panic"), and
-  `battery_millivolts` (measured cell voltage), so an apparent self-power-off can be
-  diagnosed after the fact — and shown in the app.
+### New
+- Temperature graph on every probe card: the whole cook, with the target line or range band, and under it the time span and the temperature range
+- Large chart in the probe editor (tap a card): temperature labels and grid, a "30 min / Whole cook" switch, and "Clear history" (two taps)
+- Time to target: "ready in ~1h 20m" on the card and in the editor, "in 1:20" on the grill's probe screen, and `eta_seconds` in `/api/grill`, `/api/probes` and MQTT. Worked out from the last 10 minutes in target mode; after a sharp drop (lid opened, probe taken out) it's back after about 3 minutes of climbing
+- The grill keeps a temperature history per probe: the last 30 minutes at 10-second steps plus the whole cook at a coarser step, in a fixed ~5 KB. It's kept until a restart, until a probe has been unplugged for more than 10 minutes, or until you clear it
+- On the grill's screen, the label of a probe whose alarm is sounding blinks
+- Low-battery protection: at 5 % or 3.2 V (not charging, confirmed for 15 seconds) the grill beeps three times and switches off cleanly; About shows "Battery empty"
+- Settings in two fixed columns on desktops, so a tall card no longer leaves a gap
+- The probe editor explains that the calibration offset belongs to the socket, not to the probe
 
-## 26.06.30-3
+### API and MQTT
+- `GET /api/history` (whole cook of all connected probes) and `GET /api/history?probe=N` (plus the last 30 minutes), streamed
+- `POST /api/history/clear` with `{"probe_id": N}`, and MQTT `<prefix>/<uuid>/config/clear_history`
+- `GET /api/info`: firmware, version, API version and `capabilities`, for apps and integrations
+- `last_off_reason` can be `low_battery`
 
-### Connectivity / stability fixes
-Fixes for "the app can no longer connect", "the web interface keeps cutting out" and an
-unresponsive device — all caused by the power-saving mode being too aggressive (and on by
-default).
+### Other
+- Firmware logic (history, time to target, low battery) has unit tests that run in CI
+- README: new screenshots, the new features, and a note that Grilly+ is built with AI coding agents
 
-- **`power_saving` now defaults to OFF** ("always reachable"). The device ships fully
-  reachable; battery mode is opt-in via the app (Settings → power saving). Devices that
-  already stored `power_saving = true` keep it, but it is now far less disruptive (below).
-- **Power-saving no longer cripples the radio.** It used to drop TX power to 11 dBm, which
-  made connections weak and flaky. TX power now stays at full; power-saving keeps only the
-  standard modem-sleep (the Arduino default), which does not break reachability.
-- **SoftAP is stopped with `softAPdisconnect()` instead of `WiFi.mode(WIFI_STA)`.** Switching
-  WiFi mode at runtime tore down the network interface and killed the mDNS responder the
-  app uses to find the device. Now the AP beaconing stops while STA + mDNS stay up.
-- **`GET /api/probes/history` uses a fixed static buffer** instead of a 24 KB `malloc` per
-  request. Under WiFi heap churn that allocation intermittently failed (503) and fragmented
-  the heap, which made the web server drop connections.
-- **Web server loop services sockets every 5 ms** (was 20 ms) for snappier HTTP.
+## 2026-09-28.1
+Hotfix for 2026-09-28. Everyone who installed 2026-09-28 should update: install it from Settings > Firmware updates with the `-ota.bin` file.
 
-## 26.06.30-2
+### Fixes
+- After upgrading to 2026-09-28 from an older version, all probes showed as unplugged. The new calibration offset was missing from the stored settings and was read as "not a number", which made every reading invalid. A missing or invalid offset now counts as 0, and the stored settings repair themselves on the next save
 
-### Power / Display fixes
-- **Display no longer switches off on its own.** Power-saving used to silently override a
-  "never" (0) display timeout with a 3-min backlight / 5-min screen-off default. Several
-  users read this as "the device turned itself off after a few minutes". The override is
-  removed: display timeouts are now governed purely by the user's explicit settings
-  (`backlight_timeout_minutes` / `screen_timeout_minutes`), where `0` always means "never".
-  Power-saving now affects only the Wi-Fi radio (modem sleep / reduced TX / SoftAP teardown),
-  never the screen.
-- **`power_saving` advertised in `GET /api/info` `capabilities`.** The Android app gates its
-  power-saving toggle on this flag, so the setting was previously invisible in the app even
-  though the firmware supported it. The toggle now appears automatically.
+## 2026-09-28
+Tested on a real Grilleye Max. Install it from Settings > Firmware updates with the `-ota.bin` file.
 
-## 26.06.30-1
+### New
+- Reach the grill by name: `http://grilly-plus-xxxxxxxx.local` (mDNS), on your home WiFi and on its own hotspot. The name is on the device's Info screen and the About page, and your router shows it too
+- Mute a sounding alarm from the web app (a bar on every page) or over MQTT (`<prefix>/<uuid>/config/mute`)
+- The card of the probe that triggered an alarm is highlighted, and `/api/grill` reports `alarm_sounding` and a per-probe `alarm`
+- Calibration offset per probe (-10 to +10 °C) in the probe editor, for probes that read a little high or low
+- Diagnostics on the About page: why the grill last restarted or switched off, and the battery voltage (`last_reset_reason`, `last_off_reason`, `battery_millivolts` in `/api/grill`)
+- Show/hide button on every password field
+- The About page shows the hotspot name and address as well as the WiFi address
+- Favicon and iPhone home screen icon
+- Probe cards are shown two per row on tablets and desktops, so up to 8 probes always fill whole rows
 
-### History / Long cooks
-- **Two-tier temperature history** for long cooks (Pulled Pork etc.). The graph window is no
-  longer capped at 10 minutes:
-  - *Fine tier* — last ~30 min at 10 s resolution (recent detail).
-  - *Coarse tier* — the whole cook, sampled at an **adaptive interval** that starts at 60 s
-    and doubles whenever the buffer fills (covers 3 h → 6 h → 12 h → 24 h → 48 h …).
-  - Memory stays **fixed** (~720 B/probe, ≈5.8 KB total) regardless of cook length, and the
-    sampling rate *drops* over time → battery-neutral. The probe poll/ADC cadence is
-    unchanged.
-- **`GET /api/probes/history` extended** (backward compatible): adds top-level
-  `coarse_interval_seconds` and a per-probe `history_coarse` array. The endpoint buffer is
-  now heap-allocated per request (and freed) instead of a permanently reserved static buffer.
+### Fixes
+- A failed battery reading is detected and ignored instead of showing 65535 %, so the low battery warning works again
+- The early warning beep ("degrees before") no longer pauses probe readings for 2.4 seconds or cuts off other beeps
+- The power button is debounced, so electrical noise can't cut a long press short or fake a press
+- Data shared between the firmware's tasks (settings, probe names, IP address) is locked while it's changed, preventing rare crashes
+- More stack for the probes, alarm and battery tasks
+- After a wrong current admin password, correcting it retries the change without typing the new password again
 
-## 26.06.30
+### Other
+- Every pull request is built and tested automatically (GitHub Actions)
 
-### Battery / Power
-- **`power_saving` setting** (default `true`): a real toggle between "max battery" and
-  "always reachable". Persisted in NVS, exposed via `GET`/`POST /api/settings`.
-- **WiFi modem-sleep actually applied**: the radio now uses `WIFI_PS_MIN_MODEM` in
-  power-saving mode (previously the code still ran `setSleep(false)` despite the
-  25.06.28 changelog claim). Single largest battery saving.
-- **SoftAP shut down after connect** (power-saving mode): once the home network is
-  joined the device switches to STA-only, stopping continuous AP beaconing. Re-running
-  setup then requires a reboot/factory reset.
-- **Reduced WiFi TX power** (`WIFI_POWER_11dBm`) in power-saving mode.
-- **Display auto-off in power-saving mode**: when the user leaves the timeouts at 0,
-  power-saving applies a default 3-min backlight / 5-min screen timeout. Explicit user
-  settings always take precedence. (The raw default stays 0; the earlier 25.06.28 "3 min
-  default" claim was reverted in the code and is intentionally *not* reintroduced.)
-- **Lower task wakeup rates**: webserver loop `delay(2)`→`delay(20)`; MQTT/Opengrill
-  tasks idle at 1 s when no broker is configured (were 50 ms); battery poll 1 s→5 s;
-  probe poll 500 ms→1 s in power-saving mode. Removed a stray `delay(10)` from the
-  display render path.
+## 2026-09-27
+First Grilly+ release, a fork of Free-Grilly 2026-04-18. Settings are kept when upgrading from Free-Grilly (same settings storage), and the first update can be installed through Free-Grilly's existing /update page.
 
-### Bug fixes
-- **`POST /api/settings` no longer wipes config**: settings are now merged — only fields
-  present in the request body are updated. Previously a partial update (e.g. from the
-  Android app) reset `local_ap_*`, `wifi_*` IP config, `mqtt_*`, brightness and timeouts
-  to empty/zero, which could break the setup AP and blank the display.
+### New web app
+- New web app, built for phones and desktops alike, replacing the Bootstrap pages
+    - One dashboard with a card per connected probe: temperature, target or range, progress, "to go" / ready / in range / too low / too high, and how long the probe has been connected
+    - Tap a probe card to edit its name, alarm (off, target or range) and probe type, with large steppers; reference values are only shown for custom probes
+    - Settings save themselves; network changes (WiFi and hotspot) are collected and applied together with one button after a confirmation
+    - WiFi scan in the Network card, sorted by signal
+    - Battery (with charging) and WiFi signal indicators with icons, and a banner when the grill can't be reached
+    - Dark and light theme following your device, floating navigation bar on phones
+    - About view with firmware and connection details and credits to Free-Grilly
+    - One compressed page of about 19 KB instead of about 311 KB, cached by the browser until the next firmware update; frees about 290 KB of flash
+    - Old page urls (/probes, /settings, /about, /update) redirect into the app
+- Save errors are shown instead of "saved successfully", and the entered values are kept
 
-### Docs
-- Corrected the setup AP SSID format in `docs/android_app.md` to `FreeGrilly_<mac6>`
-  (last 6 hex of the Wi-Fi MAC), matching `generate_hostname()`.
-- Documented `power_saving` in `docs/openapi.yaml` and `docs/android_app.md`.
+### Firmware updates and security
+- Firmware updates are installed from the Settings view (Firmware updates card) with upload progress; the grill restarts by itself and the page reloads. ElegantOTA is removed
+- Optional admin password protects firmware updates; changing or removing it needs the current one, and it can't be changed over MQTT
+- Only real OTA firmware files are accepted, a -full.bin is refused
+- New and factory-reset devices get a generated hotspot password, shown on the device's Info screen; upgraded devices keep their current hotspot password
+- Passwords are never returned by the api or published over MQTT
+- Web pages on other sites can no longer change settings or install firmware (json-only posts, no CORS for writes, required update header)
 
-> **Note on 25.06.28 below:** the "Battery / Power" items in that entry were partly
-> aspirational — `WIFI_PS_MIN_MODEM` was not actually in the source and the backlight
-> default had been reverted to 0. The Unreleased entry above reflects what the firmware
-> now really does.
+### Fixes
+- The grill boots straight back up after an update, a factory reset or a crash instead of shutting down
+- The backlight switches off at shutdown and the power rails stay off while asleep
+- Fixed a crash when a probe is unplugged while its details page is shown on the device
+- Empty probe sockets no longer flicker between connected and disconnected or show "nan"
+- Alarms no longer replay when a probe is saved (for example after renaming it or an MQTT reconnect)
+- "Beep when ready" and "Beep outside target" are respected
+- Range alarms of 4 degrees or less re-arm again; a minimum of 0 or below means target mode
+- The overview for 5 to 8 probes on the device shows the configured unit instead of always Celsius
+- Disabling beeps no longer wipes the saved volume
+- The Cucaracha alarm setting is saved
+- The settings page no longer saves the DHCP address as a static IP; an incomplete static IP falls back to DHCP
+- Switching from a static IP back to DHCP works without a reboot
+- The gateway is used as DNS fallback for a static IP
+- Restart the display timeouts when settings are saved, so a new brightness stays visible
+- Missing keys in api and MQTT updates keep their current value instead of being stored as "null" or 0; values are validated before anything is saved
+- The api, MQTT and Opengrill tasks no longer share one json document, which could garble messages or crash the device
+- WiFi scan lists at most 20 networks so the response always fits
 
-## 25.06.28
+### MQTT and Opengrill
+- Changing the MQTT broker, port, topic or credentials takes effect right away and subscribes to the new config topics
+- Reconnects back off from 5 seconds to a minute and stop when MQTT or Opengrill is disabled
+- Rejected MQTT config messages are reported on `<prefix>/<uuid>/error`
+- Saving probes publishes the probes topic
+- Opengrill connects on the Opengrill port instead of the MQTT port
 
-### Battery / Power
-- **WiFi Modem-Sleep**: switched from `setSleep(false)` to `setSleep(WIFI_PS_MIN_MODEM)` — single largest battery saving (~2–3×), STA connection remains stable
-- **Dynamic Frequency Scaling (DFS)**: CPU scales between 80–240 MHz automatically (`esp_pm_configure`); peripherals unaffected (`light_sleep_enable=false`)
-- **Default backlight timeout**: changed from 0 (always on) to 3 minutes for new installs; button or alarm wake re-enables it
-- **Webserver idle delay**: `delay(1)` → `delay(2)` to ease CPU load in webserver task
+### Api
+- `/api/grill` returns `connected_seconds` per probe
+- `/api/settings` returns `<name>_password_set` instead of passwords
+- New `POST /api/update` for firmware updates
 
-### New Features
-- **Temperature history ringbuffer**: each probe stores up to 60 samples (sampled every 10 s, ~10 min of history) in RAM as `int16_t` (celsius×10, ~1 KB total)
-- **ETA / remaining-time estimation**: `Probe::seconds_to_target()` uses linear regression over the last 20 history samples; displayed on LCD and in web API
-- **mDNS discovery**: device advertises as `free-grilly-<uuid8>.local` via `_http._tcp` and `_free-grilly._tcp` with TXT records (uuid, name, fw)
-- **Web alarm banner + Mute button**: sticky red banner when any probe alarms; browser Notification API; `POST /api/alarm/mute` silences buzzer
-- **Gzip web assets**: CSS (~130 KB) and JS compressed in Flash via `tools/generate_web_assets.py`; served with `Content-Encoding: gzip`
-
-### Web UI (html_source/index.html)
-- Added Canvas sparkline graph per probe card (no external library, pure `<canvas>`)
-- Added ETA display per probe card (`eta_seconds` from `/api/grill`)
-- Alarm banner with mute button
-- Browser Notification support for background alerts
-- Fixed `base_url` hardcode — now uses relative URLs (works from any network)
-
-### API
-- `GET /api/grill` extended: adds `alarm_active`, `mdns_hostname`; per-probe `alarm` + `eta_seconds`
-- `GET /api/probes/history` — returns history ringbuffer for all 8 probes
-- `POST /api/alarm/mute` — mutes active alarm
-- `GET /api/info` — lightweight device identity + capabilities array
-- `docs/openapi.yaml` updated to v25.6.28
-
-### LCD (Display.cpp)
-- Detail screen: shows ETA (`in H:MM`) on line 2; probe label blinks (inverted) when alarm active
-- Info screen: shows mDNS short hostname (e.g. `a1b2c3d4.local`)
-
-### Build / CI
-- New `tools/generate_web_assets.py`: regenerates all `lib/Website/*.h` from `html_source/` (gzip for CSS/JS)
-- New `.github/workflows/release.yml`: tag-triggered CI builds OTA + Full flash bins, runs size gate (< 2 MB), attaches both as GitHub Release assets
-- `build_firmware_release.sh` kept as local fallback
-
-### Documentation
-- `docs/android_app.md`: full Android app API guide (provisioning, NSD discovery, REST reference, architecture proposal with Kotlin/Compose/Retrofit)
-- `docs/openapi.yaml`: new paths `/probes/history`, `/alarm/mute`, `/info`; Grill schema extended
+### Other
+- Renamed to Grilly+: new defaults for fresh installs (name `Grilly+`, mqtt prefix `grilly-plus`, AP name `GrillyPlus_xxxxxx`), MQTT and Opengrill client ids start with `grilly-plus-`
+- Firmware release files are named `grilly-plus-yyyy-mm-dd-*.bin`
+- The build platform version is pinned so builds are reproducible
+- The release script works on Linux, macOS and Windows and stops on errors
+- Development tools: a dev server with mock data, and unit tests for the web app and the build script
 
 ## 2026-04-18
 - Cleaned up MQTT code

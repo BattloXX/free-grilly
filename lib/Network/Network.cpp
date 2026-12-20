@@ -1,58 +1,180 @@
 #include <Network.h>
 
 #include <WiFi.h>
+#include <ESPmDNS.h>
 #include <Preferences.h>
+#include <esp32-hal-cpu.h>
 
 #include "Config.h"
 #include "Grill.h"
+#include "SharedLock.h"
 
 constexpr int CONNECT_TIMEOUT_SECONDS = 10;
 
 // used for internet connectivity checks
 const char *domainName = "www.google.com";
 IPAddress resolved_ip;
+bool local_ap_running = false;
+
+void set_power_saving_cpu_frequency()
+{
+    bool power_saving;
+    {
+        SharedLock lock;
+        power_saving = config::power_saving;
+    }
+
+    uint32_t frequency = power_saving ? 80 : 240;
+    if(getCpuFrequencyMhz() != frequency){
+        // HSPI is clocked from the 80 MHz APB clock at both CPU speeds; the display uses software SPI.
+        setCpuFrequencyMhz(frequency);
+    }
+}
+
+void loop_power_saving()
+{
+    static bool was_wifi_connected = false;
+    static unsigned long wifi_disconnected_at = 0;
+    static int sleep_enabled = -1;
+
+    bool power_saving;
+    {
+        SharedLock lock;
+        power_saving = config::power_saving;
+    }
+
+    set_power_saving_cpu_frequency();
+    if(sleep_enabled != power_saving){
+        WiFi.setSleep(power_saving);
+        sleep_enabled = power_saving;
+    }
+
+    bool wifi_connected = grill::wifi_connected;
+    if(wifi_connected){
+        wifi_disconnected_at = 0;
+        if(power_saving && local_ap_running){
+            Serial.println("Power-saving: stopping local wifi ap");
+            WiFi.softAPdisconnect(true);
+            local_ap_running = false;
+        }
+    } else if(was_wifi_connected){
+        wifi_disconnected_at = millis();
+    }
+
+    if(!local_ap_running && (!power_saving || (wifi_disconnected_at > 0 && millis() - wifi_disconnected_at >= 60000))){
+        Serial.println("Power-saving: starting local wifi ap");
+        start_local_ap();
+        local_ap_running = true;
+    }
+    was_wifi_connected = wifi_connected;
+}
 
 void start_local_ap()
 {
-    IPAddress local_ip;         local_ip.fromString(config::local_ap_ip);
-    IPAddress local_subnet;     local_subnet.fromString(config::local_ap_subnet);
-    IPAddress local_gateway;    local_gateway.fromString(config::local_ap_gateway);
+    // Copied under the shared lock, starting the ap is too slow to hold it
+    IPAddress local_ip, local_subnet, local_gateway;
+    String local_ap_ssid, local_ap_password;
+    {
+        SharedLock lock;
+        local_ip.fromString(config::local_ap_ip);
+        local_subnet.fromString(config::local_ap_subnet);
+        local_gateway.fromString(config::local_ap_gateway);
+        local_ap_ssid     = config::local_ap_ssid;
+        local_ap_password = config::local_ap_password;
+    }
 
-    const char *local_password = NULL;
     Serial.println("Starting local wifi ap");
     WiFi.softAPConfig(local_ip, local_gateway, local_subnet);
 
-    if (config::local_ap_password != ""){
-        local_password = config::local_ap_password.c_str();
-        WiFi.softAP(config::local_ap_ssid.c_str(), local_password);
+    if (local_ap_password != ""){
+        WiFi.softAP(local_ap_ssid.c_str(), local_ap_password.c_str());
     } else {
-        WiFi.softAP(config::local_ap_ssid.c_str(), emptyString);
+        WiFi.softAP(local_ap_ssid.c_str(), emptyString);
     }
 
-    Serial.printf("Local SSID: %s \n", config::local_ap_ssid.c_str());
+    Serial.printf("Local SSID: %s \n", local_ap_ssid.c_str());
     Serial.printf("Local IP: %s \n", WiFi.softAPIP().toString().c_str());
+    local_ap_running = true;
+}
+
+void start_mdns()
+{
+    // Copied under the shared lock like the rest of this file's setup. The TXT "name" value is only
+    // read here, at boot: renaming the grill later needs a restart before mDNS picks it up.
+    String name;
+    String uuid;
+    String firmware_version;
+    {
+        SharedLock lock;
+        name             = config::grill_name;
+        uuid             = config::grill_uuid;
+        firmware_version = config::grill_firmware_version;
+    }
+
+    if (!MDNS.begin(grill::hostname)){
+        Serial.println("Failed to start mDNS responder");
+        return;
+    }
+
+    MDNS.addService("http", "tcp", 80);
+    MDNS.addService("grilly-plus", "tcp", 80);
+    MDNS.addServiceTxt("grilly-plus", "tcp", "uuid", uuid);
+    MDNS.addServiceTxt("grilly-plus", "tcp", "name", name);
+    MDNS.addServiceTxt("grilly-plus", "tcp", "fw", firmware_version);
+
+    Serial.printf("mDNS responder started: %s.local \n", grill::hostname);
 }
 
 bool connect_to_wifi()
 {
-    IPAddress wifi_ip;      wifi_ip.fromString(config::wifi_ip);
-    IPAddress wifi_subnet;  wifi_subnet.fromString(config::wifi_subnet);
-    IPAddress wifi_gateway; wifi_gateway.fromString(config::wifi_gateway);
-    IPAddress wifi_dns;     wifi_dns.fromString(config::wifi_dns);
-    IPAddress wifi_dns2;    wifi_dns.fromString(config::wifi_dns);
+    // Copied under the shared lock, connecting takes up to CONNECT_TIMEOUT_SECONDS
+    IPAddress wifi_ip, wifi_subnet, wifi_gateway, wifi_dns;
+    String wifi_ip_setting, wifi_ssid, wifi_password;
+    {
+        SharedLock lock;
+        wifi_ip.fromString(config::wifi_ip);
+        wifi_subnet.fromString(config::wifi_subnet);
+        wifi_gateway.fromString(config::wifi_gateway);
+        wifi_dns.fromString(config::wifi_dns);
+        wifi_ip_setting = config::wifi_ip;
+        wifi_ssid       = config::wifi_ssid;
+        wifi_password   = config::wifi_password;
+    }
 
-    if (config::wifi_ip != "0.0.0.0"){
+    // There is only one dns setting. Use the gateway as secondary dns, and as primary when no dns
+    // is set, so a static ip without dns can still resolve hostnames.
+    IPAddress wifi_dns2 = wifi_gateway;
+    if (wifi_dns == IPAddress(0, 0, 0, 0)){
+        wifi_dns = wifi_gateway;
+    }
+
+    // Older firmware could save the dhcp ip as static ip without subnet/gateway. Such a config
+    // makes the device unreachable, so fall back to dhcp instead.
+    bool static_ip_incomplete = wifi_subnet == IPAddress(0, 0, 0, 0) || wifi_gateway == IPAddress(0, 0, 0, 0);
+
+    bool use_static_ip = wifi_ip_setting != "0.0.0.0" && !static_ip_incomplete;
+
+    if (wifi_ip_setting != "0.0.0.0" && static_ip_incomplete){
+        Serial.println("Static IP set without subnet or gateway, using DHCP");
+    }
+
+    if (use_static_ip){
         if (!WiFi.config(wifi_ip, wifi_gateway, wifi_subnet, wifi_dns, wifi_dns2)){
             Serial.println("Failed to configure Static IP");
         } else {
             Serial.println("Static IP configured!");
         }
+    } else {
+        // Once a static ip was configured the core keeps using it on the next WiFi.begin(). An empty
+        // config restarts the dhcp client, so switching from a static ip back to dhcp works without a
+        // reboot.
+        WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
     }
 
     Serial.println("");
 
-    Serial.printf("Connecting to wifi SSID: %s \n", config::wifi_ssid.c_str());
-    WiFi.begin(config::wifi_ssid.c_str(), config::wifi_password.c_str());
+    Serial.printf("Connecting to wifi SSID: %s \n", wifi_ssid.c_str());
+    WiFi.begin(wifi_ssid.c_str(), wifi_password.c_str());
 
     unsigned long startAttempt = millis();
     const unsigned long timeout = CONNECT_TIMEOUT_SECONDS * 1000UL;
@@ -81,7 +203,9 @@ void event_wifi_connected(WiFiEvent_t event, WiFiEventInfo_t info)
 
 void event_wifi_ip_acquired(WiFiEvent_t event, WiFiEventInfo_t info)
 {
-    config::wifi_ip = WiFi.localIP().toString();
+    // Don't write this to config::wifi_ip, that is the static ip setting and saving it would
+    // switch a dhcp setup to a static ip without subnet/gateway/dns
+    strlcpy(grill::wifi_ip, WiFi.localIP().toString().c_str(), sizeof(grill::wifi_ip));
 
     // Check for internet connectivity
     if (WiFi.hostByName(domainName, resolved_ip)){
@@ -99,6 +223,7 @@ void event_wifi_ip_acquired(WiFiEvent_t event, WiFiEventInfo_t info)
 void event_wifi_disconnected(WiFiEvent_t event, WiFiEventInfo_t info)
 {
     grill::wifi_connected        = false;
+    grill::wifi_ip[0]            = '\0';
     grill::internet_connectivity = false;
 
     Serial.println("Wifi disconnected");

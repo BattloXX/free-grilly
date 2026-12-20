@@ -1,69 +1,47 @@
 #include <Website.h>
 
 #include <WebServer.h>
-#include <ArduinoJson.h>
 
 #include "Web.h"
-
-#include "HtmlIndex.h"
-#include "HtmlProbes.h"
-#include "HtmlSettings.h"
-#include "HtmlAbout.h"
-
-#include "AssetCss.h"
-#include "AssetJs.h"
-
-extern WebServer webserver;
+#include "WebApp.h"
 
 void setup_web_routes() {
-    web::webserver.on("/probes", get_probes);
-    web::webserver.on("/settings", get_settings);
-    web::webserver.on("/about", get_about);
-    
-    web::webserver.on("/custom-boostrap.min.css", get_css);
-    web::webserver.on("/bootstrap.min.js", get_js);
-    
-    web::webserver.on("/", get_index);
+    web::webserver.on("/", HTTP_GET, get_index);
+    web::webserver.on("/apple-touch-icon.png", HTTP_GET, get_touch_icon);
+
+    // Old page urls, kept so bookmarks keep working
+    web::webserver.on("/probes", [](){ redirect_to("/"); });
+    web::webserver.on("/settings", [](){ redirect_to("/#settings"); });
+    web::webserver.on("/about", [](){ redirect_to("/#about"); });
+    web::webserver.on("/update", [](){ redirect_to("/#settings"); });
 }
 
+// The web app is one gzipped page generated from web/ by tools/build_web.py. The ETag changes with
+// every page change, so browsers keep their copy until a firmware update brings a new one.
 void get_index() {
-    web::webserver.send(200, "text/html", HTML_INDEX);
-}
-
-void get_probes() {
-    web::webserver.send(200, "text/html", HTML_PROBES);
-}
-
-void get_settings() {
-    web::webserver.send(200, "text/html", HTML_SETTINGS);
-}
-
-void get_about() {
-    web::webserver.send(200, "text/html", HTML_ABOUT);
-}
-
-void get_css() {
-#ifdef ASSET_CSS_GZIP
-    // Phase 7: serve pre-compressed CSS — saves ~100 KB Flash vs raw array
+    if (web::webserver.header("If-None-Match") == WEB_APP_ETAG) {
+        web::webserver.sendHeader("ETag", WEB_APP_ETAG);
+        web::webserver.send(304);
+        return;
+    }
     web::webserver.sendHeader("Content-Encoding", "gzip");
-    web::webserver.send_P(200, "text/css",
-        reinterpret_cast<const char*>(ASSET_CSS_DATA), ASSET_CSS_SIZE);
-#else
-    web::webserver.send_P(200, "text/css", ASSET_CSS);
-#endif
+    web::webserver.sendHeader("Cache-Control", "no-cache");
+    web::webserver.sendHeader("ETag", WEB_APP_ETAG);
+    web::webserver.send_P(200, "text/html", (PGM_P)WEB_APP_GZ, WEB_APP_GZ_LEN);
 }
 
-void get_js() {
-#ifdef ASSET_JS_GZIP
-    // Phase 7: serve pre-compressed JS
-    web::webserver.sendHeader("Content-Encoding", "gzip");
-    web::webserver.send_P(200, "text/javascript",
-        reinterpret_cast<const char*>(ASSET_JS_DATA), ASSET_JS_SIZE);
-#else
-    web::webserver.send_P(200, "text/javascript", ASSET_JS);
-#endif
+// Home screen icon for iOS, which asks for this path on its own as well. It rarely changes, so it
+// may be cached for a day.
+void get_touch_icon() {
+    web::webserver.sendHeader("Cache-Control", "max-age=86400");
+    web::webserver.send_P(200, "image/png", (PGM_P)WEB_TOUCH_ICON, WEB_TOUCH_ICON_LEN);
 }
 
+// Old page urls redirect into the web app, so bookmarks keep working
+void redirect_to(const char* location) {
+    web::webserver.sendHeader("Location", location);
+    web::webserver.send(302, "text/plain", "");
+}
 
 void not_found() {
     Serial.println("404 - Not Found");
