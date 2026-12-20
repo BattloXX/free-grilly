@@ -46,7 +46,9 @@ const Format = (() => {
       return "unknown (need ≥ 1 h off, not charging)";
     }
     const current = drainUa >= 1000 ? (drainUa / 1000).toFixed(1) + " mA" : Math.round(drainUa) + " µA";
-    return current + " over " + hours.toFixed(1) + " h";
+    const rating = drainUa < 150 ? "good" : drainUa <= 1000 ? "elevated" : "check hardware";
+    return current + " over " + hours.toFixed(1) + " h — " + rating +
+      (hours < 12 ? " (needs ≥ 12 h off to be meaningful)" : "");
   }
 
   const RESET_REASON_LABELS = {
@@ -70,6 +72,7 @@ const Format = (() => {
     factory_reset: "Factory reset",
     update: "Firmware update",
     low_battery: "Battery empty",
+    idle: "Idle auto-off",
   };
 
   function offReasonText(code) {

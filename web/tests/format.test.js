@@ -93,10 +93,13 @@ test("off reason labels include the low battery switch-off", () => {
 
 
 test("off drain formats milliamps, microamps, zero and unknown readings", () => {
-  assert.equal(Format.offDrain(3200, 18.5), "3.2 mA over 18.5 h");
-  assert.equal(Format.offDrain(45, 30), "45 µA over 30.0 h");
-  assert.equal(Format.offDrain(0, 1), "0 µA over 1.0 h");
-  assert.equal(Format.offDrain(1000, 24), "1.0 mA over 24.0 h");
+  assert.equal(Format.offDrain(150, 12), "150 µA over 12.0 h — elevated");
+  assert.equal(Format.offDrain(149, 12), "149 µA over 12.0 h — good");
+  assert.equal(Format.offDrain(1001, 12), "1.0 mA over 12.0 h — check hardware");
+  assert.equal(Format.offDrain(3200, 18.5), "3.2 mA over 18.5 h — check hardware");
+  assert.equal(Format.offDrain(45, 30), "45 µA over 30.0 h — good");
+  assert.equal(Format.offDrain(0, 1), "0 µA over 1.0 h — good (needs ≥ 12 h off to be meaningful)");
+  assert.equal(Format.offDrain(1000, 24), "1.0 mA over 24.0 h — elevated");
   const unknown = "unknown (need ≥ 1 h off, not charging)";
   assert.equal(Format.offDrain(-1, 0.5), unknown);
   assert.equal(Format.offDrain(undefined, undefined), unknown);

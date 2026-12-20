@@ -107,6 +107,7 @@ components:
             - factory_reset
             - update
             - low_battery
+            - idle
             - ""
         sleep_wakes:
           type: integer
@@ -126,6 +127,10 @@ components:
             Estimated average current while switched off, in microamps. -1 when unknown or invalid
             (less than one hour off, over 400 days, charging now, or capacity increased while off).
             Evaluated on an accepted deep-sleep wake and persisted across restarts and updates.
+        auto_off_in_seconds:
+          type: integer
+          description: Seconds until idle shutdown including warning; -1 when disabled.
+          example: 1800
         off_hours:
           type: number
           readOnly: true
@@ -502,7 +507,8 @@ components:
           description: How many minutes before the screen turns off automatically. 0 disables the timeout.
         backlight_timeout_minutes:
           type: integer
-          example: 0
+          default: 2
+          example: 2
           description: How many minutes before the backlight turns off automatically. 0 disables the timeout.
         backlight_brightness:
           type: integer
@@ -511,10 +517,22 @@ components:
           default: 5
           minimum: 0
           maximum: 5
+        auto_off_minutes:
+          type: integer
+          default: 30
+          minimum: 0
+          maximum: 1440
+          description: Idle timeout in minutes; 0 disables auto-off. A 60-second warning follows.
+        publish_interval_seconds:
+          type: integer
+          default: 5
+          minimum: 1
+          maximum: 60
+          description: Publish interval for MQTT and Opengrill.
         power_saving:
           type: boolean
           description: Saves battery by using Wi-Fi modem sleep, stopping the setup hotspot while connected, and polling probes less often.
-          default: false
+          default: true
         opengrill_server:
           type: string
           example: "opengrill.test.com"
@@ -782,13 +800,13 @@ paths:
                     type: array
                     items:
                       type: string
-                      enum: [history, eta, clear_history, alarm_mute, alarm_probes, alarm_probe_mute, calibration_offset, diagnostics, ota_upload, cook_session, power_saving, ota_auth]
+                      enum: [history, eta, clear_history, alarm_mute, alarm_probes, alarm_probe_mute, calibration_offset, diagnostics, ota_upload, cook_session, power_saving, auto_off, ota_auth]
                     description: >
                       history = GET /history; eta = eta_seconds per probe; clear_history = POST /history/clear and
                       MQTT config/clear_history; alarm_mute = POST /alarm/mute and MQTT config/mute; alarm_probes =
                       alarm per probe in /grill; calibration_offset = offset_celcius per probe; diagnostics = reset,
                       off reason and battery millivolts in /grill; ota_upload = POST /update; cook_session = cook id in
-                      /grill; power_saving = power-saving setting; ota_auth = POST /update requires admin auth (only
+                      /grill; auto_off = idle shutdown with countdown; power_saving = power-saving setting; ota_auth = POST /update requires admin auth (only
                       present when admin_password is set); alarm_probe_mute = POST /probes/{probe}/alarm/mute.
 
   /probes/{probe}/alarm/mute:

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 26.12.20
+### New
+- Auto-off after 30 idle minutes by default, with a 60-second audible/display warning, configurable timeout and API countdown
+- Configurable MQTT/Opengrill publishing interval (default 5 seconds)
+- About rates off-state battery drain and marks measurements shorter than 12 hours
+
+### Fixes
+- Enable power saving by default and once for existing installations; default backlight timeout is 2 minutes
+- Alarms and early warnings wake the screen and backlight
+
 ## 2026-11-17
 Battery fix for a grill that is empty after a few weeks switched off. Install it from Settings > Firmware updates with the `-ota.bin` file. Not yet hardware-tested.
 

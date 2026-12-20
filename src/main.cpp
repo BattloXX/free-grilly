@@ -16,6 +16,7 @@
 #include "Opengrill.h"
 #include "Power.h"
 #include "LowBattery.h"
+#include "AutoOff.h"
 #include "Preferences.h"
 #include "Website.h"
 #include "Web.h"
@@ -293,7 +294,7 @@ void task_opengrill(void* pvParameters) {
     bool first_run = true;
 
     unsigned long last_publish_time = 0;
-    const unsigned long publish_interval_ms = 1000;
+    unsigned long publish_interval_ms = 5000;
 
     bool connect_now = true;
     unsigned long last_connect_attempt = 0;
@@ -304,6 +305,7 @@ void task_opengrill(void* pvParameters) {
         bool settings_changed = false;
         {
             SharedLock lock;    // Only compare and copy under the lock, the reconnect below is network I/O
+            publish_interval_ms = static_cast<unsigned long>(config::publish_interval_seconds) * 1000;
             if(first_run || opengrill_server != config::opengrill_server || opengrill_port != config::opengrill_port
                || opengrill_user != config::opengrill_user || opengrill_password != config::opengrill_password){
                 settings_changed = true;
@@ -374,7 +376,7 @@ void task_mqtt(void* pvParameters) {
     bool first_run = true;
 
     unsigned long last_mqtt_publish_time = 0;
-    const unsigned long mqtt_publish_interval_ms = 1000;
+    unsigned long mqtt_publish_interval_ms = 5000;
 
     bool connect_now = true;
     unsigned long last_connect_attempt = 0;
@@ -385,6 +387,7 @@ void task_mqtt(void* pvParameters) {
         bool settings_changed = false;
         {
             SharedLock lock;    // Only compare and copy under the lock, the reconnect below is network I/O
+            mqtt_publish_interval_ms = static_cast<unsigned long>(config::publish_interval_seconds) * 1000;
             if(first_run || mqtt_broker != config::mqtt_broker || mqtt_port != config::mqtt_port || mqtt_topic != config::mqtt_topic
                || mqtt_user != config::mqtt_user || mqtt_password != config::mqtt_password){
                 settings_changed = true;
@@ -473,6 +476,7 @@ void task_alarm(void* pvParameters) {
 
         //* Trigger alarms if needed
         if(alarm > 0 && alarm_beep_todo == 0){
+            display.wake();
             alarm_beep_todo = config::alarm_beep_amount;
         }
 
@@ -499,6 +503,7 @@ void task_alarm(void* pvParameters) {
 
         //* Early warning, skipped while an alarm is sounding
         if(warn_before && alarm_beep_todo == 0){
+            display.wake();
             grill::buzzer.beep(3, 400);
         }
 
@@ -565,6 +570,7 @@ void task_powerbutton(void* pvParameters) {
         if(button_down && not button_pressed) {
             // Initialize millis counter
             button_pressed = true;
+            grill::last_button_ms.store(millis());
             millis_button_start = millis();
         } else if(button_down){
             millis_pressed = millis() - millis_button_start;
@@ -700,6 +706,8 @@ void task_battery(void* pvParameters) {
 
     bool evaluate_off_drain = esp_reset_reason() == ESP_RST_DEEPSLEEP;
     LowBattery low_battery;
+    AutoOff auto_off;
+    uint32_t last_button = grill::last_button_ms.load();
     for (;;) {
         bool read_ok = battery.read_battery();
         if (evaluate_off_drain && read_ok && grill::battery_remaining_mah.load() > 0) {
@@ -712,6 +720,41 @@ void task_battery(void* pvParameters) {
             Serial.printf("Battery empty (%d%%, %d mV), switching off\n", grill::battery_percentage, grill::battery_millivolts);
             grill::buzzer.beep(3, 300);
             config::config_helper.save_off_reason("low_battery");
+            power.record_off_drain();
+            power.shutdown();
+        }
+
+        AutoOffInputs inputs{};
+        uint32_t timeout;
+        {
+            SharedLock lock;
+            Probe* probes[] = {&grill::probe_1, &grill::probe_2, &grill::probe_3, &grill::probe_4,
+                               &grill::probe_5, &grill::probe_6, &grill::probe_7, &grill::probe_8};
+            for (int i = 0; i < 8; ++i) {
+                inputs.probe_connected[i] = probes[i]->connected;
+                inputs.probe_celsius[i] = probes[i]->celcius;
+            }
+            timeout = config::auto_off_minutes;
+        }
+        inputs.alarm = grill::alarm_sounding;
+        inputs.charging = grill::battery_charging;
+        uint32_t button = grill::last_button_ms.load();
+        inputs.button_activity = button != last_button;
+        last_button = button;
+        uint32_t now = millis();
+        AutoOffAction action = auto_off.update(now, timeout, inputs);
+        int32_t remaining = auto_off.seconds_left(now);
+        grill::auto_off_in_seconds.store(remaining);
+        if (action == AutoOffAction::Warn) {
+            grill::auto_off_warning.store(true);
+            grill::buzzer.beep(3, 300);
+            display.wake();
+        } else if (remaining < 0 || remaining > 60) {
+            grill::auto_off_warning.store(false);
+        }
+        if (action == AutoOffAction::Off) {
+            Serial.println("Auto-off: idle, switching off");
+            config::config_helper.save_off_reason("idle");
             power.record_off_drain();
             power.shutdown();
         }

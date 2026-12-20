@@ -169,9 +169,11 @@ namespace config{
     // ***********************************
 
     int screen_timeout_minutes          = 0;
-    int backlight_timeout_minutes       = 0;
+    int backlight_timeout_minutes       = 2;
     int backlight_brightness            = 5;
-    bool power_saving                   = false;
+    bool power_saving                   = true;
+    int auto_off_minutes = 30;
+    int publish_interval_seconds = 5;
 }
 
 namespace grill{
@@ -194,6 +196,9 @@ namespace grill{
     bool battery_charging               = false;
     int battery_millivolts              = 0;
     std::atomic<int> battery_remaining_mah{-1};
+    std::atomic<uint32_t> last_button_ms{0};
+    std::atomic<bool> auto_off_warning{false};
+    std::atomic<int32_t> auto_off_in_seconds{-1};
 
     // ***********************************
     // * Diagnostics
