@@ -131,14 +131,14 @@ jobs:
           fi
           echo "Using boot_app0: ${BOOT_APP0}"
           esptool.py --chip esp32 merge-bin \
-            --output "dist/grilly-plus-${VER}-full.bin" \
+            --output "dist/grilly-plus-${VER}-full.img" \
             --flash-mode dio \
             --flash-size 4MB \
             0x1000  .pio/build/esp32dev/bootloader.bin \
             0x8000  .pio/build/esp32dev/partitions.bin \
             0xe000  "${BOOT_APP0}" \
             0x10000 .pio/build/esp32dev/firmware.bin
-          echo "Full binary: dist/grilly-plus-${VER}-full.bin"
+          echo "Full binary: dist/grilly-plus-${VER}-full.img"
           ls -lh dist/
 
       # -----------------------------------------------------------------------
@@ -156,7 +156,7 @@ jobs:
             | File | Description |
             |------|-------------|
             | `*-ota.bin`  | OTA update — Settings > Firmware updates in the web UI, or the app |
-            | `*-full.bin` | Full flash — use esptool: `esptool.py --chip esp32 write_flash 0x0 *-full.bin` |
+            | `*-full.img` | Full flash — use esptool: `esptool.py --chip esp32 write_flash 0x0 *-full.img` |
 
             ### Flashing
             **OTA (recommended):**
@@ -164,13 +164,13 @@ jobs:
 
             **Full flash (fresh install / recovery):**
             ```bash
-            esptool.py --chip esp32 --port /dev/ttyUSB0 write_flash 0x0 grilly-plus-${{ steps.version.outputs.version }}-full.bin
+            esptool.py --chip esp32 --port /dev/ttyUSB0 write_flash 0x0 grilly-plus-${{ steps.version.outputs.version }}-full.img
             ```
 
             See [changelog.md](changelog.md) for details.
           files: |
             dist/grilly-plus-${{ steps.version.outputs.version }}-ota.bin
-            dist/grilly-plus-${{ steps.version.outputs.version }}-full.bin
+            dist/grilly-plus-${{ steps.version.outputs.version }}-full.img
           draft: false
           prerelease: false
         env:
