@@ -229,6 +229,15 @@ bool disp::display_update(void) {
         else {current_screen_page = 0;}
     }
 
+    if (grill::auto_off_warning.load()) {
+        screen.setDrawColor(0);
+        screen.drawBox(0, 9, 128, 12);
+        screen.setDrawColor(1);
+        screen.setFont(u8g2_font_5x8_tr);
+        char warning[32];
+        snprintf(warning, sizeof(warning), "Auto-off in %lds", (long)grill::auto_off_in_seconds.load());
+        screen.drawStr(15, 18, warning);
+    }
     screen.sendBuffer();
     is_display_updating.store(false);
 	return true; 

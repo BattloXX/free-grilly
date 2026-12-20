@@ -62,10 +62,19 @@ void GrillConfig::load_settings(){
     config::beep_degrees_before       = config::settings_storage.getInt("beep_before");
 
     config::screen_timeout_minutes    = config::settings_storage.getInt("screen_to_mins");
-    config::backlight_timeout_minutes = config::settings_storage.getInt("backl_to_mins");
+    config::backlight_timeout_minutes = config::settings_storage.getInt("backl_to_mins", 2);
 
     config::backlight_brightness      = config::settings_storage.getInt("backl_bright", 5);
-    config::power_saving              = config::settings_storage.getBool("power_saving", false);
+    config::power_saving              = config::settings_storage.getBool("power_saving", true);
+    config::auto_off_minutes = config::settings_storage.getInt("auto_off_min", 30);
+    config::publish_interval_seconds = config::settings_storage.getInt("pub_int_s", 5);
+    if (!config::settings_storage.isKey("ps_v2")) {
+        config::power_saving = true;
+        if (config::backlight_timeout_minutes == 0) config::backlight_timeout_minutes = 2;
+        config::settings_storage.putBool("power_saving", config::power_saving);
+        config::settings_storage.putInt("backl_to_mins", config::backlight_timeout_minutes);
+        config::settings_storage.putBool("ps_v2", true);
+    }
 
     config::opengrill_server          = config::settings_storage.getString("opengrill_srv");
 
@@ -123,6 +132,8 @@ void GrillConfig::save_settings(){
         config::settings_storage.putInt("backl_to_mins", config::backlight_timeout_minutes);
         config::settings_storage.putInt("backl_bright", config::backlight_brightness);
         config::settings_storage.putBool("power_saving", config::power_saving);
+        config::settings_storage.putInt("auto_off_min", config::auto_off_minutes);
+        config::settings_storage.putInt("pub_int_s", config::publish_interval_seconds);
 
         config::settings_storage.putString("opengrill_srv", config::opengrill_server);
 
@@ -216,6 +227,8 @@ void GrillConfig::initialize_settings(){
     config::settings_storage.putInt("backl_to_mins", config::backlight_timeout_minutes);
     config::settings_storage.putInt("backl_bright", config::backlight_brightness);
     config::settings_storage.putBool("power_saving", config::power_saving);
+    config::settings_storage.putInt("auto_off_min", config::auto_off_minutes);
+    config::settings_storage.putInt("pub_int_s", config::publish_interval_seconds);
 
     config::settings_storage.putString("opengrill_srv", config::opengrill_server);
 
@@ -281,6 +294,8 @@ void GrillConfig::print_settings(){
     Serial.println(config::backlight_brightness);
     Serial.print("-- power_saving: ");
     Serial.println(config::power_saving);
+    Serial.print("-- auto_off_minutes: "); Serial.println(config::auto_off_minutes);
+    Serial.print("-- publish_interval_seconds: "); Serial.println(config::publish_interval_seconds);
 
     Serial.print("-- opengrill_server: ");
     Serial.println(config::opengrill_server);

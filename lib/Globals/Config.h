@@ -91,4 +91,6 @@ namespace config{
     extern int backlight_timeout_minutes;
     extern int backlight_brightness;
     extern bool power_saving;
+    extern int auto_off_minutes;
+    extern int publish_interval_seconds;
 }

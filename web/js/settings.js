@@ -23,10 +23,12 @@ const Settings = (() => {
         suffix: (v) => (v === 0 ? "never" : "min") },
     ] },
     { id: "power", title: "Power", fields: [
+      { key: "auto_off_minutes", label: "Auto off after", type: "stepper", min: 0, max: 1440, hint: "0 = never", suffix: () => "min" },
       { key: "power_saving", label: "Power saving", type: "toggle",
         hint: "Longer battery life: Wi-Fi sleeps between beacons and the setup hotspot turns off once connected. The device may respond a little slower." },
     ] },
     { id: "mqtt", title: "MQTT", fields: [
+      { key: "publish_interval_seconds", label: "MQTT / Opengrill publish interval", type: "stepper", min: 1, max: 60, suffix: () => "s" },
       { key: "mqtt_broker", label: "Broker", type: "text", placeholder: "Not used when empty" },
       { key: "mqtt_port", label: "Port", type: "number", min: 1, max: 65535 },
       { key: "mqtt_topic", label: "Topic", type: "text" },
@@ -161,7 +163,14 @@ const Settings = (() => {
         min: field.min, max: field.max, label: field.label, suffix: field.suffix || "", onChange: (value) => send(value),
       });
       controls.push({ set: (s) => { if (!Controls.isEditing(holder)) stepper.set(s[field.key]); }, saver });
-      return row(field, holder);
+      const wrapper = row(field, holder);
+      if (field.hint) {
+        const hint = document.createElement("p");
+        hint.className = "hint";
+        hint.textContent = field.hint;
+        wrapper.append(hint);
+      }
+      return wrapper;
     }
 
     // segmented

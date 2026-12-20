@@ -12,6 +12,9 @@ namespace grill {
 
     // Battery
     extern int battery_percentage;
+    extern std::atomic<uint32_t> last_button_ms;
+    extern std::atomic<bool> auto_off_warning;
+    extern std::atomic<int32_t> auto_off_in_seconds;
     extern bool battery_charging;
     // Cell voltage in millivolts, read alongside the percentage. 0 = unknown (fuel gauge read failed).
     extern int battery_millivolts;

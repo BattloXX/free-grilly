@@ -189,6 +189,7 @@ void JsonUtilities::load_json_status(char *buffer){
     jsondoc["off_capacity_drop_mah"] = grill::off_capacity_drop_mah;
     jsondoc["off_wakes_ignored"] = grill::off_wakes_ignored;
     jsondoc["battery_remaining_mah"] = grill::battery_remaining_mah.load();
+    jsondoc["auto_off_in_seconds"] = grill::auto_off_in_seconds.load();
     jsondoc["uptime_seconds"]     = (uint32_t)(esp_timer_get_time() / 1000000ULL);
     jsondoc["wifi_connected"]     = grill::wifi_connected;
     jsondoc["wifi_ssid"]          = config::wifi_ssid;
@@ -322,6 +323,8 @@ void JsonUtilities::load_json_settings(char* buffer){
     jsondoc["backlight_timeout_minutes"] = config::backlight_timeout_minutes;
     jsondoc["backlight_brightness"]      = config::backlight_brightness;
     jsondoc["power_saving"]              = config::power_saving;
+    jsondoc["auto_off_minutes"] = config::auto_off_minutes;
+    jsondoc["publish_interval_seconds"] = config::publish_interval_seconds;
 
     jsondoc["opengrill_server"]          = config::opengrill_server;
 
@@ -388,6 +391,8 @@ jsonResult JsonUtilities::save_json_settings(char* raw_json, bool admin_authoriz
             fields.number("backlight_timeout_minutes",  config::backlight_timeout_minutes, 0, 10000);
             fields.number("backlight_brightness",       config::backlight_brightness, 0, 5);
             fields.boolean("power_saving",              config::power_saving);
+            fields.number("auto_off_minutes", config::auto_off_minutes, 0, 1440);
+            fields.number("publish_interval_seconds", config::publish_interval_seconds, 1, 60);
 
             fields.text("opengrill_server",             config::opengrill_server);
 
@@ -790,7 +795,7 @@ void JsonUtilities::load_json_info(char* buffer){
     JsonArray capabilities = jsondoc["capabilities"].to<JsonArray>();
     for (const char* capability : {"history", "eta", "clear_history", "alarm_mute", "alarm_probes",
                                    "alarm_probe_mute", "calibration_offset", "diagnostics", "ota_upload",
-                                   "cook_session", "power_saving"}) {
+                                   "cook_session", "power_saving", "auto_off"}) {
         capabilities.add(capability);
     }
     if(!config::admin_password.isEmpty()){ capabilities.add("ota_auth"); }
