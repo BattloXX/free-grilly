@@ -202,7 +202,6 @@ namespace grill{
     bool wifi_connected                 = false;
     char wifi_ip[16]                    = "";
     int wifi_signal                     = -99;
-    bool internet_connectivity          = false;
     char hostname[32]                   = "";
 
     // ***********************************
