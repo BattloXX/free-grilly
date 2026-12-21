@@ -21,6 +21,12 @@ constexpr uint32_t MAX_GAP_S               = 12 * 3600;  // add_gap() adds at mo
 // Tenths of a degree, NO_VALUE for NaN or infinity, clamped to the int16 range
 int16_t to_tenths(float celcius);
 
+// Time to target. rough: early in the cook, or only worked out from the current rate.
+struct Estimate {
+    int32_t seconds;                                     // ETA_UNKNOWN when unknown, rough is false then
+    bool    rough;
+};
+
 class ProbeHistory {
 public:
     // Adds one sample. Call every FINE_INTERVAL_S seconds with the seconds since boot.
@@ -44,6 +50,13 @@ public:
     // are less than 3 minutes of readings, the temperature isn't rising by at least 0.05 degrees
     // per minute, the target is already reached, or it would take more than 24 hours.
     int32_t eta_seconds(float target_celcius) const;
+
+    // Seconds until target_celcius, from how far the cook is and how long that took, compared with the
+    // course of a typical cook: a roast, or low and slow from 87.5 degrees (190 F). Needs no pit
+    // probe and has an answer in the stall. Near the target the rate of eta_seconds() takes over.
+    // Unknown before 10 % of the way. A cook that starts above 30 degrees (the probe was put in
+    // late, or the history was cleared) only has the current rate.
+    Estimate estimate(float target_celcius) const;
 
     // The stall: the last 20 minutes stayed within 1.5 degrees, somewhere between 60 and 80 degrees
     // (where brisket and pork shoulder stall), and the target is at least 5 degrees higher.
@@ -73,12 +86,23 @@ private:
     bool     plugged_in_        = false;
     uint32_t unplugged_since_s_ = 0;
 
+    // The start of the cook: the last reading within a degree of the lowest one, before the climb.
+    // So the time the food lay waiting doesn't count.
+    int16_t  lowest_            = NO_VALUE;
+    int16_t  start_value_       = NO_VALUE;
+    uint32_t start_s_           = 0;
+    bool     climbing_          = false;
+
     void add_value(uint32_t now_s, int16_t value);
+    void track_start(uint32_t now_s, int16_t value);
 };
 
 // Time to target for a probe in target mode (target > 0, minimum <= 0), ETA_UNKNOWN otherwise.
 // target and minimum are in the display unit; fahrenheit converts the target to Celsius first.
 int32_t eta_for_probe(const ProbeHistory& history, bool connected, float target, float minimum, bool fahrenheit);
+
+// The same for estimate()
+Estimate estimate_for_probe(const ProbeHistory& history, bool connected, float target, float minimum, bool fahrenheit);
 
 // Lid open: after a sharp drop in range mode, the "too low" alarm waits up to pause_s seconds for the
 // temperature to come back. It ends when the reading is back within 2 degrees of where it dropped

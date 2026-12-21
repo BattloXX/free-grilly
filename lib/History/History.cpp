@@ -1,4 +1,5 @@
 #include <math.h>
+#include <stdlib.h>
 #include "History.h"
 
 namespace history {
@@ -8,6 +9,28 @@ namespace {
     constexpr int   ETA_MIN_SAMPLES       = 18;          // 3 minutes
     constexpr float ETA_MIN_SLOPE_PER_MIN = 0.05f;
     constexpr int32_t ETA_MAX_S           = 24 * 3600;
+
+    constexpr int     START_JUMP_SAMPLES   = 6;          // the minute before a reading
+    constexpr int     START_JUMP           = 80;         // tenths: 8 degrees within that minute is not cooking
+    constexpr int     START_SPREAD         = 10;         // tenths: 1 degree
+
+    constexpr float   SHAPE_MIN_PROGRESS   = 0.10f;
+    constexpr int16_t SHAPE_MAX_START      = 300;        // tenths: 30 degrees
+    constexpr float   SLOW_FROM            = 87.5f;      // a target of 190 F (87.8 C) is low and slow
+    constexpr float   BLEND_FROM           = 0.60f;      // from here on the current rate counts too
+    constexpr float   ROAST_ROUGH_UNTIL    = 0.70f;
+    constexpr float   SLOW_ROUGH_UNTIL     = 0.85f;      // past the stall
+    constexpr double  LINE_MAX_RATIO       = 3.0;        // a rate that says more than this is a stall
+
+    // The share of the cooking time that has passed at 0, 5, 10 ... 100 % of the way from the start
+    // temperature to the target. From simulated cooks.
+    constexpr int   SHAPE_STEPS = 20;
+    constexpr float ROAST_SHAPE[SHAPE_STEPS + 1] = {
+        0, .086f, .139f, .185f, .222f, .263f, .303f, .338f, .378f, .418f, .460f,
+        .500f, .543f, .591f, .635f, .689f, .743f, .803f, .863f, .929f, 1};
+    constexpr float SLOW_SHAPE[SHAPE_STEPS + 1] = {
+        0, .026f, .042f, .056f, .071f, .085f, .102f, .119f, .138f, .160f, .188f,
+        .221f, .260f, .316f, .406f, .563f, .712f, .811f, .880f, .944f, 1};
 
     constexpr int     STALL_WINDOW_SAMPLES = 120;        // 20 minutes of fine samples
     constexpr int     STALL_MIN_VALID      = 108;        // 90 % of them, a short unplug is fine
@@ -41,6 +64,7 @@ void ProbeHistory::clear(){
     coarse_count_ = 0; coarse_interval_s_ = COARSE_START_INTERVAL_S; coarse_newest_s_ = 0;
     slot_sum_ = 0; slot_valid_ = 0; slot_samples_ = 0;
     plugged_in_ = false; unplugged_since_s_ = 0;
+    lowest_ = NO_VALUE; start_value_ = NO_VALUE; start_s_ = 0; climbing_ = false;
 }
 
 void ProbeHistory::add(uint32_t now_s, bool connected, float celcius){
@@ -73,7 +97,27 @@ void ProbeHistory::add_gap(uint32_t now_s, uint32_t seconds){
     }
 }
 
+// Call before the value goes into the fine tier
+void ProbeHistory::track_start(uint32_t now_s, int16_t value){
+    // A jump is not cooking: the probe went from the air into the food, or into another piece of food
+    int first = fine_count_ > START_JUMP_SAMPLES ? fine_count_ - START_JUMP_SAMPLES : 0;
+    for(int i = first; i < fine_count_; i++){
+        int16_t before = fine_at(i);
+        if(before != NO_VALUE && abs(value - before) > START_JUMP){ lowest_ = NO_VALUE; }
+    }
+    if(lowest_ == NO_VALUE || value < lowest_){
+        lowest_   = value;
+        climbing_ = false;
+    } else if(climbing_ || value - lowest_ > START_SPREAD){
+        climbing_ = true;
+        return;
+    }
+    start_value_ = value;
+    start_s_     = now_s;
+}
+
 void ProbeHistory::add_value(uint32_t now_s, int16_t value){
+    if(value != NO_VALUE){ track_start(now_s, value); }
     fine_[fine_head_] = value;
     fine_head_        = (fine_head_ + 1) % FINE_SIZE;
     if(fine_count_ < FINE_SIZE){ fine_count_++; }
@@ -150,6 +194,40 @@ int32_t ProbeHistory::eta_seconds(float target_celcius) const {
     return (int32_t)(eta + 0.5);
 }
 
+Estimate ProbeHistory::estimate(float target_celcius) const {
+    const Estimate unknown = {ETA_UNKNOWN, false};
+
+    int last = fine_count_ - 1;
+    while(last >= 0 && fine_at(last) == NO_VALUE){ last--; }
+    if(last < 0 || start_value_ == NO_VALUE){ return unknown; }
+    float now = fine_at(last) / 10.0f;
+    if(now >= target_celcius){ return unknown; }
+
+    int32_t line = eta_seconds(target_celcius);
+    if(start_value_ > SHAPE_MAX_START){
+        return line == ETA_UNKNOWN ? unknown : Estimate{line, true};
+    }
+
+    float start    = start_value_ / 10.0f;
+    float progress = (now - start) / (target_celcius - start);
+    if(progress < SHAPE_MIN_PROGRESS){ return unknown; }
+
+    bool slow = target_celcius >= SLOW_FROM;
+    const float* shape = slow ? SLOW_SHAPE : ROAST_SHAPE;
+    float position = progress * SHAPE_STEPS;
+    int   step     = position < SHAPE_STEPS - 1 ? (int)position : SHAPE_STEPS - 1;
+    float share    = shape[step] + (shape[step + 1] - shape[step]) * (position - step);
+
+    uint32_t now_s = fine_newest_s_ - (uint32_t)(fine_count_ - 1 - last) * FINE_INTERVAL_S;
+    double   eta   = (double)(now_s - start_s_) * (1.0 - share) / share;
+    if(line != ETA_UNKNOWN && line <= LINE_MAX_RATIO * eta && progress > BLEND_FROM){
+        double weight = (progress - BLEND_FROM) / (1.0 - BLEND_FROM);
+        eta = eta * (1.0 - weight) + line * weight;
+    }
+    if(eta > ETA_MAX_S){ return unknown; }
+    return {(int32_t)(eta + 0.5), progress < (slow ? SLOW_ROUGH_UNTIL : ROAST_ROUGH_UNTIL)};
+}
+
 bool ProbeHistory::stalled(float target_celcius) const {
     if(fine_count_ < STALL_WINDOW_SAMPLES){ return false; }
     int16_t low = NO_VALUE, high = NO_VALUE, newest = NO_VALUE;
@@ -199,6 +277,14 @@ bool stalled_for_probe(const ProbeHistory& history, bool connected, float target
     if(!target_mode){ return false; }
     float target_celcius = fahrenheit ? (target - 32) / 1.8f : target;
     return history.stalled(target_celcius);
+}
+
+Estimate estimate_for_probe(const ProbeHistory& history, bool connected, float target, float minimum, bool fahrenheit){
+    // Only target mode has something to count down to. The target is in the display unit.
+    bool target_mode = connected && target > 0 && minimum <= 0;
+    if(!target_mode){ return {ETA_UNKNOWN, false}; }
+
+    return history.estimate(fahrenheit ? (target - 32) / 1.8f : target);
 }
 
 int32_t eta_for_probe(const ProbeHistory& history, bool connected, float target, float minimum, bool fahrenheit){

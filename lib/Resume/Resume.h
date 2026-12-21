@@ -13,7 +13,7 @@
 namespace resume {
 
 constexpr uint32_t MAGIC     = 0x31535247;      // "GRS1"
-constexpr uint16_t VERSION   = 3;                 // 2: the running timers, 3: step_armed
+constexpr uint16_t VERSION   = 4;                 // 2: the running timers, 3: step_armed, 4: the start of the cook
 constexpr uint32_t MAX_AGE_S = 12 * 3600;       // an older snapshot is another cook
 constexpr uint32_t CLOCK_WAIT_S = 120;          // how long after start-up a saved cook waits for a trusted time
 
