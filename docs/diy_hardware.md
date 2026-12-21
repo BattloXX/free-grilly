@@ -1,7 +1,7 @@
 # Grilly+ DIY unit — hardware (WIP)
 
 Status: **work in progress**, hardware only. Firmware support (a `diy` build variant) gets its own
-design later; nothing here changes the Grilleye firmware. Not linked from the README.
+design later; nothing here changes the Grilleye firmware. No unit has been built from this document yet.
 
 Goal: a standalone 8-probe thermometer that behaves like a Grilleye — screen, buzzer, one button,
 battery with fuel gauge, "off" = deep sleep — built from off-the-shelf modules on perfboard.
@@ -14,7 +14,7 @@ battery with fuel gauge, "off" = deep sleep — built from off-the-shelf modules
 | Divider supply | LM4040A 2.5 V shunt reference | Readings don't drift as the battery drains. |
 | Divider resistor | 10 kΩ 0.1 % per channel (same value as the Grilleye) | Good resolution up to ~300 °C; meat temperatures land mid-range. Designs with a 10-bit ADC (HeaterMeter) move to 22k/47k because some probes lose resolution around room temperature with 10 k; with a 16-bit ADC that isn't a problem (~80 counts/°C at 25 °C). |
 | Probes | Grilleye probes (100 kΩ NTC, β 4250) by default; any NTC via the custom probe type | Grilly+ already supports custom probe types. |
-| Display | ST7565 128×64 LCD, SPI, PWM backlight | Same controller family as the Grilleye; readable in sunlight. |
+| Display | Display Visions EA DOGM128W-6 (ST7565R, 128×64, SPI) with the amber EA LED55X46-A backlight | Same controller family as the Grilleye; transflective, so readable without backlight. Pins on a 2.54 mm grid fit perfboard, and U8g2 has a driver for it. |
 | Board | DFRobot FireBeetle 2 ESP32-E (DFR0654) | Built-in LiPo charger + USB-C; users measure ~13–25 µA deep sleep once the low-power pad is cut (DFRobot doesn't state a figure — measure it). A generic DevKit draws mA in deep sleep. |
 | Power | 18650 + MAX17048 fuel gauge; off = deep sleep (like the Grilleye); switched peripheral rail; master slide switch for storage | Existing power button / auto-off / low-battery-cutoff behaviour carries over. |
 
@@ -54,10 +54,12 @@ All I²C pull-ups sit on the switched rail, so nothing back-feeds an unpowered c
 | Buzzer (PWM tone) | 25 | D2 | Via NPN |
 | Peripheral rail enable | 26 | D3 | **Active low** (P-MOSFET gate) |
 | Power button / wake | 35 | A3 | ext0 wake, same GPIO as the Grilleye; input-only, needs the external pull-up |
-| Spare | 0, 2, 12, 15, 34, 36, 39 | | 0/12/15 are strapping pins, 2 = onboard LED — avoid for new outputs |
+| Spare | 0, 2, 12, 15, 36, 39 | | 0/2/12/15 are strapping pins, 2 also drives the onboard LED: avoid for new outputs. 36/39 are input-only |
+| Not spare | 34 | A2 | Wired on the board to a 1 MΩ / 1 MΩ battery divider: reads half the battery voltage |
 
-Do not use GPIO 5 (onboard WS2812 data line). GPIO 16/17/27/32/33 aren't on the headers (GPIO 27 is
-the FireBeetle's onboard user button).
+Do not use GPIO 5 (onboard WS2812 data line). GPIO 27 (onboard user button) and 32/33 aren't on the
+headers. The [V1.0 schematic][fb-sch] does show GPIO 16 (D11) and 17 (D10) on a header, but DFRobot's pin table
+leaves them out, so check your board before using them.
 
 ## Circuits
 
@@ -77,15 +79,22 @@ the FireBeetle's onboard user button).
 - The 1 kΩ series resistor limits current into the ADC input when the exposed jack or probe picks
   up ESD or touches something it shouldn't; the 100 nF sits on the ADC side of it. Extra error from
   the ADC's input current through 1 kΩ is ~0.02 %.
-- Empty jack: the input sits at the full 2.5 V → "disconnected", the same logic as today.
+- Empty jack: the ADC's own input impedance pulls the input slightly below VREF, to about 2.494 V.
+  The Grilleye's test ("at or above 2.50 V is disconnected") would miss that and show about −36 to
+  −40 °C. The DIY firmware needs a lower threshold: 2.485 V separates an empty jack from a probe at
+  −20 °C (about 2.475 V).
 - Expected voltages with a Grilleye probe: 0 °C ≈ 2.43 V, 25 °C ≈ 2.27 V, 55 °C ≈ 1.83 V,
   250 °C ≈ 53 mV (≈ 6–7 ADC counts per °C at PGA ±4.096 V, so still fine).
 - Use PGA ±4.096 V (125 µV/LSB); ±2.048 V would clip everything below ~42 °C.
 - 2.5 mm **stereo (TRS)** panel jacks, tip + sleeve wired, ring unconnected: they accept both TS and TRS
-  plugs. *Verify on a Grilleye probe with a multimeter which contacts carry the NTC.*
+  plugs. Check the probe first, see [Measurements still to do](#measurements-still-to-do).
 - Probes must be **isolated**: the NTC may not connect to the probe's metal body. HeaterMeter warns
-  that non-isolated probes can read 50 °C or more off. Check with a multimeter that there's no
-  continuity between either plug contact and the probe body.
+  that non-isolated probes can read 50 °C or more off.
+- ADC loading: the ADS1115 input impedance (typically 6 MΩ common-mode and 15 MΩ differential at
+  ±4.096 V, about 4.3 MΩ together) makes the reading too high. Calculated: +1.6 °C at 0 °C, +0.5 °C at
+  25 °C, +0.2 °C at 55 °C and under 0.1 °C from 95 °C up. The error changes with temperature, so a
+  single calibration offset can't remove it; correct it in firmware instead. An empty jack gives the
+  impedance: Zin = 11 kΩ × V / (VREF − V).
 
 ### Reference
 
@@ -115,10 +124,28 @@ the FireBeetle's onboard user button).
 - Both via an NPN (BC337 / S8050) low-side switch, 1 kΩ base resistor from the GPIO and a 100 kΩ
   pull-down from base to GND, so a floating GPIO (boot, deep sleep) can't half-switch it on.
 - Both are powered from the switched RAIL, so nothing can draw current in deep sleep.
-- Backlight: check whether the LCD module has its own LED series resistor; if not, add one
-  (target ~20 mA).
+- Backlight: the EA LED55X46-A has three separate LED paths (1.9 V typical, 40 mA maximum) and no series
+  resistors. Give each path its own 150 Ω: about 9 mA per path, 26 mA in total. The white and blue
+  versions need 3.3 V across the LED itself, so they can't run from this rail with a resistor.
 - Buzzer: a **passive** buzzer / magnetic transducer (the firmware plays tones, not on/off), 3 V type,
   with a 1N4148 flyback diode across it.
+
+### LCD module
+
+From the [EA DOGM128-6 datasheet][dogm]:
+
+- Two pin rows, 2.54 mm pitch, 43.18 mm (17 holes) apart. Outline 55 × 46 mm with backlight, viewing
+  area 51 × 31 mm, −20 to +70 °C.
+- Clip the display and the backlight together, then solder the six backlight pins on the top side too.
+- Single 3.3 V supply needs **nine 1 µF capacitors**: V0–V4 (pins 21–25) and VOUT (32) each to GND,
+  CAP1P–CAP1N (29–30), CAP3P–CAP1N (31–30) and CAP2P–CAP2N (28–27). VOUT is about 12 V, so use 25 V
+  types.
+- U8g2 driver: `U8G2_ST7565_EA_DOGM128_F_4W_SW_SPI`. Software SPI like the current firmware, because
+  the hardware SPI default MISO is GPIO 19, which is CS here.
+- Contrast: the datasheet value is 22 (0x16). U8g2 divides its argument by 4, so that is
+  `setContrast(88)`. The Grilleye's `setContrast(22)` will probably be far too light on this module.
+- The Grilleye's 180° rotation (`U8G2_R2`) depends on how its display is mounted; with the pin 21–40
+  row at the top, start with `U8G2_R0`.
 
 ### Power button
 
@@ -132,8 +159,15 @@ the FireBeetle's onboard user button).
 - MAX17048 CELL sense on the switched-side battery line, so it tracks the cell whenever the unit
   isn't in storage. On the Adafruit module the chip itself runs from the battery; VIN only sets the
   I²C logic level (and powers the pull-ups). With the master switch open it won't answer on I²C.
-- Charging through the FireBeetle's USB-C. The charging current is fixed by the board; the DFRobot
-  wiki doesn't state it (check the board schematic). A 3000 mAh cell will take several hours.
+- Charging through the FireBeetle's USB-C, with the **master switch on**: it sits between the cell and
+  the charger. The [schematic][fb-sch] shows a TP4056X with a 2 kΩ PROG resistor. By the TP4056 formula
+  (1200 / RPROG) that is about 600 mA; resellers list 500 mA maximum. A 3000 mAh cell takes roughly
+  6–8 h.
+- The unit can run while charging. On USB, a diode feeds the 3.3 V regulator and a P-MOSFET
+  disconnects the battery from the load, so the charger only charges the cell (read from the
+  schematic, not tested).
+- The charger's temperature input is tied to GND, so charging does not stop for a hot or cold cell.
+  Don't charge below 0 °C or next to a hot grill.
 - Rough runtime: 12–20 h with WiFi and backlight on. Deep sleep: ~30 µA total → years, *if* the
   FireBeetle reaches the user-measured figures below.
 
@@ -156,7 +190,7 @@ is E-B-C** (flat side facing you, legs down), and the LM4040 TO-92 has a pin tha
 | **BAT+** | 18650 holder + → master switch → FireBeetle PH2.0 BAT+ and MAX17048 battery + |
 | **BAT−** | 18650 holder − → FireBeetle PH2.0 BAT− and MAX17048 battery − |
 | **3V3** | FireBeetle 3V3 → AO3401 source (pin 2), 100 kΩ gate pull-up, 100 kΩ button pull-up |
-| **RAIL** | AO3401 drain (pin 3) → 270 Ω (reference), ADS1115 #1 + #2 VDD, MAX17048 VIN, LCD VDD, LCD backlight anode, buzzer + |
+| **RAIL** | AO3401 drain (pin 3) → 270 Ω (reference), ADS1115 #1 + #2 VDD, MAX17048 VIN, LCD VDD + VDD2 (pins 35, 34), 3 × 150 Ω (backlight), buzzer + |
 | **GND** | FireBeetle GND → everything's GND, jack sleeves, LM4040 anode, emitters of both NPNs |
 | **VREF** | 270 Ω other end, LM4040 cathode, 10 µF + 100 nF to GND, top of all 8 × 10 kΩ |
 | **SDA / SCL** | GPIO21 / GPIO22 → both ADS1115s and the MAX17048 (daisy-chain) |
@@ -164,8 +198,8 @@ is E-B-C** (flat side facing you, legs down), and the LM4040 TO-92 has a pin tha
 | **Probe n** (1–8) | 10 kΩ bottom → jack n tip, and → 1 kΩ → ADS input (#1 A0–A3 = probes 1–4, #2 A0–A3 = probes 5–8) with 100 nF to GND on the ADS side |
 | **Rail enable** | GPIO26 → AO3401 gate (pin 1), 100 kΩ to 3V3 |
 | **Button** | GPIO35 → button → GND, 100 kΩ to 3V3, optional 100 nF across the button |
-| **LCD** | GPIO18 → SCK/SCL, GPIO23 → SI/SDA, GPIO19 → CS, GPIO13 → A0/RS/DC, GPIO14 → RST |
-| **Backlight** | GPIO4 → 1 kΩ → NPN base (100 kΩ base → GND); collector → LCD backlight cathode (via series resistor if the module has none) |
+| **LCD** | GPIO18 → SCL (pin 37), GPIO23 → SI (36), GPIO19 → CS1B (40), GPIO13 → A0 (38), GPIO14 → RST (39); VSS (26, 33) → GND; nine 1 µF capacitors as listed under [LCD module](#lcd-module) |
+| **Backlight** | GPIO4 → 1 kΩ → NPN base (100 kΩ base → GND); collector → backlight cathodes C1–C3 (LCD pins 18–20). RAIL → 150 Ω → anode, once for each of A1–A3 (pins 1–3) |
 | **Buzzer** | GPIO25 → 1 kΩ → NPN base (100 kΩ base → GND); collector → buzzer −; 1N4148 across the buzzer, band (cathode) to RAIL |
 
 Leave unconnected: ADS1115 ALRT, MAX17048 INT, jack rings.
@@ -191,7 +225,7 @@ Keep the analog part away from the switching parts and give it its own ground re
 
 - Ground: run the jack sleeves, the 100 nF caps, the LM4040 and the ADS1115 GNDs to one
   **probe star point**, and connect that point to FireBeetle GND with one wire. The buzzer and
-  backlight currents (up to ~110 mA) return to FireBeetle GND on their own wire.
+  backlight currents (up to ~115 mA) return to FireBeetle GND on their own wire.
 - Put the 1 kΩ + 100 nF right next to the ADS1115 inputs.
 - Mount the FireBeetle and the modules on female headers, so they can be swapped.
 - Wire: 26–28 AWG; suggested colours: red 3V3, orange RAIL, black GND, yellow VREF, blue SDA,
@@ -206,7 +240,8 @@ Test each step before soldering the next one. A multimeter is enough until step 
    RAIL ≈ 3.3 V.
 3. **Reference**: 270 Ω + LM4040 + caps. With the rail on, VREF must read 2.50 V. If it reads
    ~3.3 V, the LM4040 is reversed or not connected.
-4. **Dividers**: solder the 10 kΩ / 1 kΩ / 100 nF and the jacks. An empty jack reads 2.50 V; a
+4. **Dividers**: solder the 10 kΩ / 1 kΩ / 100 nF and the jacks. An empty jack reads 2.50 V (the ADC
+   isn't fitted yet); a
    100 kΩ resistor in a plug reads ≈ 2.27 V.
 5. **ADS1115s and MAX17048**: modules on, ADDR set.
 6. **I²C check**: any I²C scanner sketch must find 0x48, 0x49 and 0x36 (0x36 only with the battery
@@ -215,6 +250,32 @@ Test each step before soldering the next one. A multimeter is enough until step 
 8. **Battery last**: check holder polarity with the multimeter before inserting the cell, and keep
    the master switch off while wiring. A reversed Li-ion cell can destroy the board or catch fire.
 
+## Enclosure and panel layout
+
+A starting point from the part sizes, not tried yet: a box of about **150 × 100 × 40 mm**. The 120 × 80 mm
+from earlier versions of this document is too tight for the battery holder, the jack bodies and the
+perfboard side by side.
+
+```
+ ┌──────────────────────────────────────────────┐
+ │  [ 18650 holder, ~77 × 21 mm, behind panel ] │
+ │   ┌───────────────────┐                      │
+ │   │  LCD window       │        ( button )    ├─ USB-C
+ │   │  51 × 31 mm       │         buzzer       ├─ master switch
+ │   └───────────────────┘                      │
+ │                                              │
+ └──o────o────o────o────o────o────o────o────────┘
+    1    2    3    4    5    6    7    8   2.5 mm jacks, 14 mm apart
+```
+
+- Jacks on the bottom edge, so water runs off and the cables hang down. 14 mm spacing takes 98 mm.
+- Battery on the opposite side from the jacks, which carry the heat of the probe cables.
+- FireBeetle (25.4 × 60 mm) with its USB-C connector against the side wall.
+- Clear window over the LCD, sealed around the edge. The box is splash-resistant at best, not
+  waterproof: jacks, USB-C and switch are open.
+- Keep metal away from the ESP32 antenna; use a plastic box.
+- Lay out the real parts in the box before drilling.
+
 ## Bill of materials (rough prices, EUR)
 
 | Qty | Part | ≈ € | Notes |
@@ -222,7 +283,10 @@ Test each step before soldering the next one. A multimeter is enough until step 
 | 1 | DFRobot FireBeetle 2 ESP32-E (DFR0654, or DFR0654-F with headers) | 9 | Not the older FireBeetle ESP32 (DFR0478). Active at DFRobot, but reseller stock is thin; consider a spare |
 | 2 | ADS1115 module | 2× 3 | **Make sure it's really an ADS1115** (16-bit), not a relabelled ADS1015 (12-bit) |
 | 1 | MAX17048 fuel gauge module (e.g. Adafruit 5580 or equivalent) | 6 | Needs separate VIN (I²C) and cell connections |
-| 1 | ST7565 128×64 LCD module, **3.3 V logic**, SPI | 8 | E.g. JLX12864G series. Some look-alikes are ST7567/UC1701: they work with U8g2 too, but need a different driver setting |
+| 1 | Display Visions EA DOGM128W-6 LCD | 16 | The W version is the transflective one |
+| 1 | Display Visions EA LED55X46-A backlight, amber | 6.5 | Clips onto the LCD |
+| 9 | 1 µF ceramic, 25 V | | LCD charge pump |
+| 3 | 150 Ω resistor | | Backlight, one per LED path |
 | 1 | LM4040AIZ-2.5/NOPB (TI, TO-92, 0.1 %) | 1.5 | The old National part without /NOPB is obsolete |
 | 8 | 10 kΩ 0.1 % 25 ppm resistor | 8× 0.5 | Divider resistors |
 | 8 | 1 kΩ resistor | | ADC input series resistors |
@@ -239,11 +303,11 @@ Test each step before soldering the next one. A multimeter is enough until step 
 | 1 | Panel-mount momentary button (preferably IP65+) | 3 | |
 | 1 | Slide switch | 1 | Master switch for storage |
 | 1 | 18650 cell, protected, ~3000 mAh + holder | 8 | |
-| 1 | Enclosure (ABS, ~120×80×40 mm) + LCD window | 8 | |
+| 1 | Enclosure (ABS, ~150×100×40 mm) + LCD window | 10 | |
 | — | Perfboard, wire, JST PH2.0 lead, headers | 5 | |
 
-Total around **€90–100** for 8 channels, less for 4. Prices are rough (last checked 2026-11 for the
-FireBeetle only).
+Total around **€105–115** for 8 channels, less for 4. Prices are rough, excluding VAT for the LCD and
+backlight (last checked 2026-11 for the FireBeetle and 2026-12 for the LCD and backlight).
 
 ## Practical notes
 
@@ -254,16 +318,25 @@ FireBeetle only).
 - Before putting it in a box: check VREF (2.50 V), rail on/off, and each channel's voltage with a
   known resistor (100 kΩ ≈ 2.27 V).
 
+## Measurements still to do
+
+These need real parts. Note the results here.
+
+| What | How | Good result |
+|---|---|---|
+| Probe plug contacts | Grilleye probe at room temperature, multimeter on Ω between each pair of plug contacts | About 100 kΩ at 25 °C (about 128 kΩ at 20 °C) between tip and sleeve. On a TRS plug, note what the ring connects to; if the NTC is on the ring, change the jack wiring |
+| Probe isolation | Highest Ω range, each plug contact to the metal probe body | No reading (open circuit) on every contact |
+| Deep sleep current | Low-power pad cut, battery supply, multimeter in series on µA | Below ~50 µA for the whole unit |
+| Charging current | Ammeter in series with a partly empty cell, on USB | 500–600 mA |
+| Running while charging | Unplug and replug USB with the unit on | No restart, and the cell still charges while the unit runs |
+| Empty jack | ADS1115 reading at ±4.096 V, nothing plugged in | About 2.494 V with VREF at 2.500 V |
+| ADC loading | 100 kΩ 0.1 % resistor in a plug, ADS1115 against VREF | About 2.267 V instead of the ideal 2.273 V |
+| Display contrast | Start at `setContrast(88)` | Dark pixels without a grey background |
+
 ## Open questions
 
-- The exact ST7565 module (and which U8g2 driver matches it) — decide once a module is picked.
-- Grilleye probe jack contacts (TS vs TRS) and isolation from the probe body — measure.
-- The ADS1115 input impedance (a few MΩ) against a 10 kΩ source gives ~0.1–0.2 % error; this can be
-  corrected in firmware or with the calibration offset. Check on real hardware.
-- The FireBeetle charging current and whether it allows charging while the unit is on (load
-  sharing).
-- Enclosure and panel layout.
-- Firmware: separate design (build variant, hardware layer, ADS1115/MAX17048 drivers, pin map).
+- Firmware: separate design (build variant, hardware layer, ADS1115/MAX17048 drivers, pin map,
+  display driver and contrast, empty-jack threshold, ADC loading correction).
 
 ## Other DIY thermometers (reference)
 
@@ -277,3 +350,6 @@ FireBeetle only).
   room temperature rather than grill temperatures.
 - [WLANThermo Nano V3](https://github.com/WLANThermo-nano/WLANThermo_Hardware/tree/master/nano%20v3):
   the most mature open design, with schematic and BOM (non-commercial licence; reference only).
+
+[fb-sch]: https://dfimg.dfrobot.com/wiki/23249/DFR0654_firebeetle-2-esp32-e_schematics_v1.0.pdf
+[dogm]: https://www.lcd-module.com/fileadmin/eng/pdf/grafik/dogm128e.pdf
