@@ -33,7 +33,8 @@ public:
     */
    bool show_settings_page(void);
     /**
-    *	@brief Turns the screen and backlight on with the current brightness and restarts their timeouts
+    *	@brief Turns the backlight on with the current brightness, restarts the timeouts and has the
+    *   next display_update turn the screen on (within a second). Safe from any task.
     *	@return true
     */
     bool wake(void);
@@ -46,6 +47,10 @@ public:
 
 
 private:
+    /**
+    *	@brief Draws one frame and sends it, only from display_update
+    */
+    void draw_frame(void);
     /**
     *	@brief Subroutine to update the thermometer display
     *   @param xLoc x axis base location

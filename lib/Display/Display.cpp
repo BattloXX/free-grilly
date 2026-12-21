@@ -14,12 +14,14 @@
 #include "Probe.h"
 #include "Config.h"
 #include "Power.h"
+#include "ScreenGate.h"
 #include "SharedLock.h"
 
 
 U8G2_ST7565_64128N_F_4W_SW_SPI screen(U8G2_R2, /* clock=*/ 18, /* data=*/ 23, /* cs=*/ 5, /* dc=*/ 17, /* reset=*/ 16); 
 bool is_critical_battery_flash          = false;
-std::atomic<bool> is_display_updating{false};   // taken by display_update, which the screen and button tasks both call
+ScreenGate screen_gate;                         // display_update is called by the screen and the button task
+std::atomic<bool> screen_on_requested{false};   // set by wake(), the next frame sends it to the screen
 int notification_offset                 = 0;
 int current_screen_page                 = 0;
 String current_active_name              = "";
@@ -55,6 +57,7 @@ bool disp::init(void){
     screen.setFontMode(1);
     screen.setBitmapMode(1);
     screen_background_pwr(ENABLE);
+    screen_gate.open();
     return true;
 }
 
@@ -65,22 +68,24 @@ bool disp::switch_page(void){
     if (current_screen_page >= connectedProbeInfo.first) {current_screen_page = 0;} 
     else {current_screen_page++;}
    
-    screen_background_pwr(ENABLE);
-    screen_pwr(ENABLE);
+    wake();
     display_update();
     return true;
 }
 
 bool disp::show_settings_page(void){
     current_screen_page = 10;
-    screen_background_pwr(ENABLE);
-    screen_pwr(ENABLE);
+    wake();
+    display_update();
     return true;
 }
 
+// Any task may call this. It sends nothing to the screen itself: a command in the middle of another
+// task's frame would mix with it (same SPI pins), so draw_frame() turns the screen on.
 bool disp::wake(void){
     screen_background_pwr(ENABLE);
-    screen_pwr(ENABLE);
+    millis_screen_timeout = millis();
+    screen_on_requested   = true;
     return true;
 }
 
@@ -260,7 +265,6 @@ bool disp::screen_pwr(status_type type){
     switch (type) {
 	case ENABLE:
         screen.setPowerSave(ENABLE);
-        millis_screen_timeout = millis();
         break;
     case DISABLE:
         screen.setPowerSave(DISABLE);
@@ -271,8 +275,15 @@ bool disp::screen_pwr(status_type type){
 
 
 bool disp::display_update(void) {
-    // Checked and set in one step, so two tasks can never both get past it. The second one skips its update.
-    if(is_display_updating.exchange(true)) {return true;}
+    // One task at a time. One that comes during an update doesn't wait: the running update draws again.
+    if(!screen_gate.enter()) {return true;}
+    do { draw_frame(); } while(screen_gate.leave());
+    return true;
+}
+
+// Everything sent to the screen after start-up goes through here, holding screen_gate
+void disp::draw_frame(void) {
+    if (screen_on_requested.exchange(false)) { screen_pwr(ENABLE); }
     blink_phase = !blink_phase;
     if (config::backlight_timeout_minutes > 0 and millis_backlight_timeout + (config::backlight_timeout_minutes * 60000) < millis()) {
         screen_background_pwr(DISABLE);
@@ -289,8 +300,7 @@ bool disp::display_update(void) {
     }
     if (config::screen_timeout_minutes > 0 and millis_screen_timeout + (config::screen_timeout_minutes * 60000) < millis()) {
         screen_pwr(DISABLE);
-        is_display_updating = false;
-        return true; 
+        return;
     }
 
     screen.clearBuffer(); 
@@ -389,8 +399,6 @@ bool disp::display_update(void) {
     }
 
     screen.sendBuffer();
-    is_display_updating = false;
-	return true; 
 }
 
 bool disp::draw_screen_temp(void){
