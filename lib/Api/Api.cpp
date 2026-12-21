@@ -14,6 +14,7 @@
 #include "Display.h"
 #include <esp_random.h>
 #include "Grill.h"
+#include "GrillClock.h"
 #include "JsonUtilities.h"
 #include "Notify.h"
 #include "Presets.h"
@@ -191,7 +192,8 @@ void post_api_alarm_mute(){
 }
 
 // The app's clock, for a grill without internet (hotspot mode): {"epoch": 1795400000}. Only taken
-// while the grill doesn't know the time, so it needs no admin auth: NTP or the first app wins.
+// while the grill doesn't know the time, so it needs no admin auth. What the time is good for depends on
+// where the grill is, see resume::phone_time().
 void post_api_time(){
     if(!is_json_request()) { return; }
     JsonDocument body;
@@ -204,8 +206,12 @@ void post_api_time(){
         web::webserver.send(409, "application/json", "{\"error\": \"The grill already knows the time\"}");
         return;
     }
-    struct timeval now = { (time_t)body["epoch"].as<uint32_t>(), 0 };
-    settimeofday(&now, nullptr);
+    resume::PhoneTime use = resume::phone_time(grill::wifi_connected, (uint32_t)(esp_timer_get_time() / 1000000ULL));
+    if(use == resume::PHONE_WAIT){
+        web::webserver.send(409, "application/json", "{\"error\": \"The grill is still waiting for the time from the internet\"}");
+        return;
+    }
+    grill_clock::set_from_phone(body["epoch"].as<uint32_t>(), use == resume::PHONE_TRUSTED);
     web::webserver.send(200, "application/json", "{\"success\": true}");
 }
 

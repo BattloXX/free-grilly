@@ -143,15 +143,38 @@ void test_decode_rejects_other_version(){
 
 void test_decide(){
     uint32_t gap = 12345;
-    TEST_ASSERT_EQUAL(RESTORE_UNKNOWN_GAP, decide(0, 1795400000, &gap));
-    TEST_ASSERT_EQUAL(RESTORE_UNKNOWN_GAP, decide(1795400000, 0, &gap));
-    TEST_ASSERT_EQUAL(RESTORE_UNKNOWN_GAP, decide(1000, 999, &gap));     // the clock went back
+    TEST_ASSERT_EQUAL(RESTORE_UNKNOWN_GAP, decide(0, 1795400000, true, &gap));
+    TEST_ASSERT_EQUAL(RESTORE_UNKNOWN_GAP, decide(1795400000, 0, true, &gap));
+    TEST_ASSERT_EQUAL(RESTORE_UNKNOWN_GAP, decide(1000, 999, true, &gap));     // the clock went back
     TEST_ASSERT_EQUAL(0, gap);
-    TEST_ASSERT_EQUAL(RESTORE_KNOWN_GAP, decide(1000, 1600, &gap));
+    TEST_ASSERT_EQUAL(RESTORE_KNOWN_GAP, decide(1000, 1600, true, &gap));
     TEST_ASSERT_EQUAL(600, gap);
-    TEST_ASSERT_EQUAL(RESTORE_KNOWN_GAP, decide(1000, 1000 + MAX_AGE_S, &gap));
+    TEST_ASSERT_EQUAL(RESTORE_KNOWN_GAP, decide(1000, 1000 + MAX_AGE_S, true, &gap));
     TEST_ASSERT_EQUAL(MAX_AGE_S, gap);
-    TEST_ASSERT_EQUAL(DISCARD, decide(1000, 1000 + MAX_AGE_S + 1, &gap));
+    TEST_ASSERT_EQUAL(DISCARD, decide(1000, 1000 + MAX_AGE_S + 1, true, &gap));
+}
+
+// A wrong time from a phone on the network must not throw the cook away
+void test_decide_keeps_an_old_cook_without_a_trusted_time(){
+    uint32_t gap = 12345;
+    TEST_ASSERT_EQUAL(RESTORE_UNKNOWN_GAP, decide(1000, 1000 + MAX_AGE_S + 1, false, &gap));
+    TEST_ASSERT_EQUAL(0, gap);
+    TEST_ASSERT_EQUAL(RESTORE_KNOWN_GAP, decide(1000, 1600, false, &gap));      // the timers can go on
+    TEST_ASSERT_EQUAL(600, gap);
+}
+
+void test_phone_time(){
+    TEST_ASSERT_EQUAL(PHONE_TRUSTED, phone_time(false, 0));     // only reachable through the grill's hotspot
+    TEST_ASSERT_EQUAL(PHONE_TRUSTED, phone_time(false, 5000));
+    TEST_ASSERT_EQUAL(PHONE_WAIT, phone_time(true, 0));         // the internet goes first
+    TEST_ASSERT_EQUAL(PHONE_WAIT, phone_time(true, CLOCK_WAIT_S - 1));
+    TEST_ASSERT_EQUAL(PHONE_UNSURE, phone_time(true, CLOCK_WAIT_S));
+}
+
+// epoch_unsure took a padding byte: the layout, and so a cook saved by 26.12.21, stays the same
+void test_epoch_unsure_fits_in_the_padding(){
+    TEST_ASSERT_EQUAL(offsetof(Snapshot, timer_count) + 1, offsetof(Snapshot, epoch_unsure));
+    TEST_ASSERT_EQUAL(offsetof(Snapshot, timer_count) + 4, offsetof(Snapshot, timers));
 }
 
 void test_flags_apply_only_to_same_target(){
@@ -225,6 +248,9 @@ int main(int argc, char** argv){
     RUN_TEST(test_pieces_match_encode);
     RUN_TEST(test_check_pieces);
     RUN_TEST(test_decide);
+    RUN_TEST(test_decide_keeps_an_old_cook_without_a_trusted_time);
+    RUN_TEST(test_phone_time);
+    RUN_TEST(test_epoch_unsure_fits_in_the_padding);
     RUN_TEST(test_flags_apply_only_to_same_target);
     RUN_TEST(test_steps_done_for);
     RUN_TEST(test_round_trip_with_timers);

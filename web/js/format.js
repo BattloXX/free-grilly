@@ -144,6 +144,12 @@ const Format = (() => {
     return failures >= (answeredBefore ? 2 : 1);
   }
 
+  // Whether the app should send its clock: the grill says it doesn't know the time, and the last try
+  // was 30 seconds ago
+  function clockDue(known, sentAt, now) {
+    return known === false && now - sentAt >= 30000;
+  }
+
   // A restart the user asked for (firmware install, applied network settings) lasts until this deadline
   function restartExpected(untilMs, nowMs) {
     return nowMs < untilMs;
@@ -297,7 +303,7 @@ const Format = (() => {
     return Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
   }
 
-  return { readyAt, offlineText, isOffline, restartExpected, progressNote, alarmMessage, alarmMessages, muteText, timerLeft, timerMessage, stepNote, countdown, checkedAgo, updateStatus, settingsUpdateLine, unitSymbol, number, temperature, signal, battery, batteryDiagnostics, memoryText, resetReasonText,
+  return { readyAt, offlineText, isOffline, restartExpected, clockDue, progressNote, alarmMessage, alarmMessages, muteText, timerLeft, timerMessage, stepNote, countdown, checkedAgo, updateStatus, settingsUpdateLine, unitSymbol, number, temperature, signal, battery, batteryDiagnostics, memoryText, resetReasonText,
            offReasonText, resumeText, alarmMode, rangeStart, probeStatus, alarmLabel, duration, pluggedIn, lowHigh, ago, eta, emptySockets, changedFields, editorPreview };
 })();
 

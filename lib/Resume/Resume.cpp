@@ -76,13 +76,18 @@ bool decode(const uint8_t* in, size_t size, Snapshot& out){
     return true;
 }
 
-Decision decide(uint32_t saved_epoch, uint32_t now_epoch, uint32_t* gap_s){
+Decision decide(uint32_t saved_epoch, uint32_t now_epoch, bool may_discard, uint32_t* gap_s){
     *gap_s = 0;
     if(saved_epoch == 0 || now_epoch == 0 || now_epoch < saved_epoch){ return RESTORE_UNKNOWN_GAP; }
     uint32_t gap = now_epoch - saved_epoch;
-    if(gap > MAX_AGE_S){ return DISCARD; }
+    if(gap > MAX_AGE_S){ return may_discard ? DISCARD : RESTORE_UNKNOWN_GAP; }
     *gap_s = gap;
     return RESTORE_KNOWN_GAP;
+}
+
+PhoneTime phone_time(bool on_wifi, uint32_t uptime_s){
+    if(!on_wifi){ return PHONE_TRUSTED; }
+    return uptime_s < CLOCK_WAIT_S ? PHONE_WAIT : PHONE_UNSURE;
 }
 
 bool flags_apply(const ProbeState& state, float target, float minimum){

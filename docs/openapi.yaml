@@ -1309,8 +1309,10 @@ paths:
       summary: Give the grill the time
       description: >
         Sets the grill's clock, which tells a cook that carries on after a restart how long the grill
-        was off. Only taken while `clock_known` is false (on the grill's hotspot, without internet),
-        so no admin auth is needed. The web app sends it once when it opens.
+        was off. Only taken while `clock_known` is false, so no admin auth is needed. While the grill
+        isn't on home WiFi the time is trusted like the internet's. On home WiFi it is only taken 2
+        minutes after start-up, and never makes the grill drop a saved cook as too old. The web app
+        sends it every 30 seconds while `clock_known` is false.
       requestBody:
         required: true
         content:
@@ -1323,7 +1325,7 @@ paths:
                 epoch:
                   type: integer
                   example: 1795400000
-                  description: Seconds since 1970 (UTC), after November 2023
+                  description: Seconds since 1970 (UTC), after November 2023 and before 2038
       responses:
         '200':
           description: The clock is set
@@ -1338,7 +1340,7 @@ paths:
         '400':
           description: No valid epoch in the body
         '409':
-          description: The grill already knows the time
+          description: The grill already knows the time, or still waits for the time from the internet
         '415':
           description: Content-Type was not application/json
 
