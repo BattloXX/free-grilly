@@ -246,15 +246,16 @@ components:
                 description: >-
                   Seconds until the target temperature, from how far the cook is and how long that took,
                   compared with the course of a typical cook. Near the target the current rate counts
-                  more. -1 when unknown: not in target mode, less than 10 % of the way, target reached,
-                  or more than 24 hours away.
+                  more. -1 when unknown: not in target mode, less than 10 % of the way, the first 10
+                  minutes, target reached, more than 24 hours away, or when the cook started above 30 °C
+                  and the current rate gives no answer (standing still or falling).
               eta_rough:
                 type: boolean
                 readOnly: true
                 description: >-
                   True while eta_seconds is a rough estimate, better shown as a range: before 70 % of
-                  the way (85 % for targets from 87.5 °C), or when the cook started above 30 °C and only
-                  the current rate is known. False when eta_seconds is -1.
+                  the way (85 % for targets from 87.5 °C), in the stall, or when the cook started above
+                  30 °C and only the current rate is known. False when eta_seconds is -1.
               stalled:
                 type: boolean
                 readOnly: true
@@ -504,15 +505,16 @@ components:
           description: >-
             Seconds until the target temperature, from how far the cook is and how long that took,
             compared with the course of a typical cook. Near the target the current rate counts
-            more. -1 when unknown: not in target mode, less than 10 % of the way, target reached,
-            or more than 24 hours away.
+            more. -1 when unknown: not in target mode, less than 10 % of the way, the first 10
+            minutes, target reached, more than 24 hours away, or when the cook started above 30 °C
+            and the current rate gives no answer (standing still or falling).
         eta_rough:
           type: boolean
           readOnly: true
           description: >-
             True while eta_seconds is a rough estimate, better shown as a range: before 70 % of
-            the way (85 % for targets from 87.5 °C), or when the cook started above 30 °C and only
-            the current rate is known. False when eta_seconds is -1.
+            the way (85 % for targets from 87.5 °C), in the stall, or when the cook started above
+            30 °C and only the current rate is known. False when eta_seconds is -1.
         stalled:
           type: boolean
           readOnly: true

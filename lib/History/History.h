@@ -55,8 +55,8 @@ public:
     // Seconds until target_celcius, from how far the cook is and how long that took, compared with the
     // course of a typical cook: a roast, or low and slow from 87.5 degrees (190 F). Needs no pit
     // probe and has an answer in the stall. Near the target the rate of eta_seconds() takes over.
-    // Unknown before 10 % of the way. A cook that starts above 30 degrees (the probe was put in
-    // late, or the history was cleared) only has the current rate.
+    // Unknown before 10 % of the way and in the first 10 minutes. A cook that starts above 30
+    // degrees (the probe was put in late, or the history was cleared) only has the current rate.
     Estimate estimate(float target_celcius) const;
 
     // The stall: the last 20 minutes stayed within 1.5 degrees, somewhere between 60 and 80 degrees
@@ -88,14 +88,26 @@ private:
     uint32_t unplugged_since_s_ = 0;
 
     // The start of the cook: the last reading within a degree of the lowest one, before the climb.
-    // So the time the food lay waiting doesn't count.
-    int16_t  lowest_            = NO_VALUE;
-    int16_t  start_value_       = NO_VALUE;
-    uint32_t start_s_           = 0;
-    bool     climbing_          = false;
+    // So the time the food lay waiting doesn't count. A jump starts over.
+    struct Start {
+        int16_t  lowest   = NO_VALUE;
+        int16_t  value    = NO_VALUE;
+        uint32_t at_s     = 0;
+        bool     climbing = false;
+    };
+    Start    start_;
+    Start    kept_;                      // the start before a jump, for a probe that is put back
+    int16_t  kept_last_         = NO_VALUE;     // the reading before that jump
+    uint32_t kept_s_            = 0;
+
+    int16_t  last_value_        = NO_VALUE;     // the last valid reading, also after a long gap
+    uint32_t last_s_            = 0;
+    bool     jump_up_seen_      = false;
+    uint32_t jump_up_s_         = 0;            // the last reading that was part of a jump up
 
     void add_value(uint32_t now_s, int16_t value);
     void track_start(uint32_t now_s, int16_t value);
+    int  jump(uint32_t now_s, int16_t value) const;
 };
 
 // estimate() for a probe in target mode (target > 0, minimum <= 0), unknown otherwise.
