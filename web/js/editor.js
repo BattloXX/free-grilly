@@ -22,6 +22,7 @@ const Editor = (() => {
   let returnFocus = null;
   let closeTimer = null;
   let swipeStart = null;
+  let leaving = false;   // close() asked the browser to drop the editor's history entry, not done yet
   let chart, chartBox, rangeInputs, clearButton;
   let range = "cook";
   let fine = null;
@@ -452,6 +453,7 @@ const Editor = (() => {
     resetClear();
     drawChart(App.getStatus());
     show();
+    if (!leaving) addEntry();   // otherwise onHistoryMove() adds it
     load(id);
   }
 
@@ -483,7 +485,29 @@ const Editor = (() => {
     sheet.querySelector("[data-close]").focus();
   }
 
+  function onOwnEntry() { return !!(history.state && history.state.editor); }
+
+  // An entry of its own in the browser's history, so Back closes the editor and stays on this page
+  function addEntry() {
+    if (!onOwnEntry()) history.pushState({ editor: true }, "");
+  }
+
   function close() {
+    if (probeId === null) return;
+    hide();
+    if (onOwnEntry() && !leaving) { leaving = true; history.back(); }
+  }
+
+  // Back, Forward, or another address
+  function onHistoryMove() {
+    const reopened = leaving && probeId !== null;   // opened again before the close was through
+    leaving = false;
+    if (reopened) addEntry();
+    else if (!onOwnEntry()) hide();
+    else if (probeId === null) history.replaceState(null, "");   // Forward to an editor that was closed
+  }
+
+  function hide() {
     if (probeId === null) return;
     saver.flush();
     probeId = null;
@@ -508,6 +532,8 @@ const Editor = (() => {
   }
 
   function mount() {
+    if (onOwnEntry()) history.replaceState(null, "");   // the page was reloaded with the editor open
+    window.addEventListener("popstate", onHistoryMove);
     backdrop = document.createElement("div");
     backdrop.className = "sheet-backdrop";
     backdrop.hidden = true;

@@ -1,5 +1,10 @@
 # Changelog (firmware only)
 
+## Unreleased
+
+### App
+- Back closes the probe editor and stays on the Grill page. It used to change the page behind the open editor
+
 ## 2026-12-21.1
 A better time to target, and a saved cook that a wrong clock can't throw away. Grills on 2026-11-22 or later install it under Settings > Firmware updates with one tap.
 
