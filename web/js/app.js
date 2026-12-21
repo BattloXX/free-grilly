@@ -120,11 +120,12 @@ const App = (() => {
   }
 
   // A grill without internet (on its hotspot) doesn't know the time; it needs it to tell how long it was
-  // off when a cook carries on after a restart. Sent once per page load; a 409 means it got it elsewhere.
-  let clockSent = false;
+  // off when a cook carries on after a restart. Sent again every 30 seconds while it doesn't: on home
+  // WiFi the grill waits for the internet's time first and answers 409.
+  let clockSentAt = -Infinity;
   function sendClock(s) {
-    if (s.clock_known !== false || clockSent) return;
-    clockSent = true;
+    if (!Format.clockDue(s.clock_known, clockSentAt, Date.now())) return;
+    clockSentAt = Date.now();
     Api.post("/api/time", { epoch: Math.floor(Date.now() / 1000) }).catch(() => {});
   }
 

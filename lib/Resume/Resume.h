@@ -15,6 +15,7 @@ namespace resume {
 constexpr uint32_t MAGIC     = 0x31535247;      // "GRS1"
 constexpr uint16_t VERSION   = 3;                 // 2: the running timers, 3: step_armed
 constexpr uint32_t MAX_AGE_S = 12 * 3600;       // an older snapshot is another cook
+constexpr uint32_t CLOCK_WAIT_S = 120;          // how long after start-up a saved cook waits for a trusted time
 
 // No default member initializers: the snapshot is copied byte for byte
 struct ProbeState {
@@ -34,6 +35,8 @@ struct Snapshot {
     uint32_t   history_clock_s;                  // the history clock when it was saved
     ProbeState probes[8];
     uint8_t    timer_count;
+    uint8_t    epoch_unsure;                     // 1 = saved_epoch is a phone's time that may not drop a cook.
+                                                 // In what was padding (0), so older files still load.
     timers::TimerState timers[timers::MAX_TIMERS];   // the running ones, TimerList::export_running()
 };
 
@@ -62,8 +65,15 @@ uint32_t crc32(const uint8_t* data, size_t size);
 enum Decision { RESTORE_KNOWN_GAP, RESTORE_UNKNOWN_GAP, DISCARD };
 
 // Whether to carry on with a snapshot saved at saved_epoch, now being now_epoch (0 = unknown).
-// gap_s gets how long the grill was off (0 when unknown).
-Decision decide(uint32_t saved_epoch, uint32_t now_epoch, uint32_t* gap_s);
+// gap_s gets how long the grill was off (0 when unknown). may_discard is false when one of the two
+// times isn't trusted: a cook that looks too old then carries on with an unknown gap.
+Decision decide(uint32_t saved_epoch, uint32_t now_epoch, bool may_discard, uint32_t* gap_s);
+
+// What a time from a phone (POST /api/time) is good for. Off home WiFi the phone has to be on the
+// grill's own hotspot, so it is trusted. On home WiFi the internet's time goes first, and after
+// CLOCK_WAIT_S without it any phone's time helps saved timers on, but can't drop the saved cook.
+enum PhoneTime { PHONE_WAIT, PHONE_UNSURE, PHONE_TRUSTED };
+PhoneTime phone_time(bool on_wifi, uint32_t uptime_s);
 
 // The saved alarm flags only count for the same target and minimum
 bool flags_apply(const ProbeState& state, float target, float minimum);

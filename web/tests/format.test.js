@@ -238,6 +238,14 @@ test("restartExpected is true until the deadline", () => {
   assert.equal(Format.restartExpected(5000, 9000), false);
 });
 
+test("clockDue only while the grill doesn't know the time, every 30 seconds", () => {
+  assert.equal(Format.clockDue(false, -Infinity, 1000), true);
+  assert.equal(Format.clockDue(false, 1000, 30999), false);
+  assert.equal(Format.clockDue(false, 1000, 31000), true);
+  assert.equal(Format.clockDue(true, -Infinity, 1000), false);
+  assert.equal(Format.clockDue(undefined, -Infinity, 1000), false);   // older firmware
+});
+
 test("isOffline needs two failures, or one when there has never been an answer", () => {
   assert.equal(Format.isOffline(0, false), false);
   assert.equal(Format.isOffline(1, false), true);

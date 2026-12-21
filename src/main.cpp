@@ -8,6 +8,7 @@
 #include "Api.h"
 #include "Buzzer.h"
 #include "Grill.h"
+#include "GrillClock.h"
 #include "GrillConfig.h"
 #include "History.h"
 #include "JsonUtilities.h"
@@ -149,6 +150,7 @@ void setup() {
 
     // A cook that was going before the restart: its alarm flags come back now, its graph once the
     // probes task knows how long the grill was off (see decide_resume())
+    grill_clock::begin();
     restore_resume_flags();
 
     // ***********************************
@@ -666,7 +668,6 @@ Probe* resume_probe(int i){
 
 constexpr uint32_t SAVE_EVERY_S   = 300;   // while a probe is connected or a timer runs: at most 5 minutes lost after a crash
 constexpr uint32_t SAVE_MIN_GAP_S = 10;    // a change of alarm state is saved, but not more often than this
-constexpr uint32_t CLOCK_WAIT_S   = 120;   // how long a saved cook waits for the clock before it carries on
 constexpr uint32_t TIMER_WAIT_S   = 600;   // saved timers wait longer: their time left depends on the time off
 
 // The snapshot read at start-up, kept until decide_resume(); after that the copy each save takes.
@@ -677,7 +678,7 @@ SemaphoreHandle_t resume_mutex    = nullptr;
 volatile bool     resume_decided  = true;   // false while a loaded snapshot waits for decide_resume()
 uint32_t          last_save_s     = 0;      // probes task only, uptime seconds
 uint32_t          saved_signature = 0;      // probes task only
-uint32_t          recheck_epoch   = 0;      // probes task only: saved_epoch of a cook carried on before the clock was known
+uint32_t          recheck_epoch   = 0;      // probes task only: saved_epoch of a cook carried on without a trusted time
 // Saved timers waiting for the clock (probes task only), with the time they were saved
 timers::TimerState pending_timers[timers::MAX_TIMERS];
 uint8_t           pending_timer_count = 0;
@@ -737,13 +738,13 @@ void restore_timers(const timers::TimerState* saved, uint8_t count, uint32_t gap
 // Probes task: timers carried on without knowing the time wait for the clock, up to TIMER_WAIT_S
 void restore_pending_timers(){
     if(pending_timer_count == 0){ return; }
-    if(grill::clock_known()){
-        uint32_t gap;
-        if(resume::decide(pending_timer_epoch, (uint32_t)time(nullptr), &gap) == resume::RESTORE_KNOWN_GAP){
-            restore_timers(pending_timers, pending_timer_count, gap);
-        } else {    // not an older cook: recheck_resume() dropped those timers already
-            Serial.printf("Resume: the clock is behind the time of the save, %u saved timer(s) dropped\n", pending_timer_count);
-        }
+    uint32_t gap;
+    uint32_t now = grill::clock_known() ? (uint32_t)time(nullptr) : 0;
+    if(resume::decide(pending_timer_epoch, now, false, &gap) == resume::RESTORE_KNOWN_GAP){
+        restore_timers(pending_timers, pending_timer_count, gap);
+        pending_timer_count = 0;
+    } else if(grill_clock::trusted()){      // a better time won't come
+        Serial.printf("Resume: the clock doesn't fit the time of the save, %u saved timer(s) dropped\n", pending_timer_count);
         pending_timer_count = 0;
     } else if(uptime_s() >= TIMER_WAIT_S){
         Serial.println("Resume: the time is still unknown, the saved timers are dropped");
@@ -751,11 +752,13 @@ void restore_pending_timers(){
     }
 }
 
-// Probes task: a cook carried on without knowing the time is checked again once the clock is known
+// Probes task: a cook carried on without a trusted time is checked again once there is one
 void recheck_resume(){
-    if(recheck_epoch == 0 || !grill::clock_known()){ return; }
+    if(recheck_epoch == 0 || !grill_clock::trusted()){ return; }
     uint32_t gap;
-    bool older = resume::decide(recheck_epoch, (uint32_t)time(nullptr), &gap) == resume::DISCARD;
+    // Its age when the grill started: the time since then is part of this cook, however late the clock came
+    uint32_t started = (uint32_t)time(nullptr) - uptime_s();
+    bool older = resume::decide(recheck_epoch, started, true, &gap) == resume::DISCARD;
     recheck_epoch = 0;
     if(!older){ return; }
     Serial.println("Resume: the cook carried on was older than 12 hours, starting fresh");
@@ -780,15 +783,17 @@ void clear_waiting_graphs(){
     if(!saved){ Serial.println("Resume: saving the cleared graph failed"); }
 }
 
-// Probes task: once the clock is known, or after CLOCK_WAIT_S without it, the saved graph comes back
+// Probes task: once there is a trusted time, or after CLOCK_WAIT_S without it, the saved graph comes back
 // with a gap for the time the grill was off. A snapshot older than 12 hours is another cook.
 void decide_resume(){
     uint32_t uptime = uptime_s();
-    bool known = grill::clock_known();
-    if(!known && uptime < CLOCK_WAIT_S){ return; }
+    bool trusted = grill_clock::trusted();
+    if(!trusted && uptime < resume::CLOCK_WAIT_S){ return; }
 
     uint32_t gap = 0;
-    resume::Decision decision = resume::decide(resume_snapshot.saved_epoch, known ? (uint32_t)time(nullptr) : 0, &gap);
+    uint32_t now = grill::clock_known() ? (uint32_t)time(nullptr) : 0;
+    bool may_discard = trusted && !resume_snapshot.epoch_unsure;
+    resume::Decision decision = resume::decide(resume_snapshot.saved_epoch, now, may_discard, &gap);
     if(decision == resume::DISCARD){
         Serial.println("Resume: the saved cook is older than 12 hours, starting fresh");
         resume_store::erase();
@@ -806,7 +811,7 @@ void decide_resume(){
             grill::probe_history[i].add_gap(now_s, off);
         }
         grill::resumed_off_s = decision == resume::RESTORE_KNOWN_GAP ? (int32_t)gap : -2;
-        if(decision == resume::RESTORE_UNKNOWN_GAP){ recheck_epoch = resume_snapshot.saved_epoch; }
+        if(!trusted && !resume_snapshot.epoch_unsure){ recheck_epoch = resume_snapshot.saved_epoch; }
     }
     // Timers need the real time off. Saved without a clock, it can't be known.
     uint8_t timer_count = resume_snapshot.timer_count <= timers::MAX_TIMERS ? resume_snapshot.timer_count : 0;
@@ -830,6 +835,7 @@ void decide_resume(){
 void capture_resume(){
     SharedLock lock;    // the history and the steps
     resume_snapshot.saved_epoch     = grill::clock_known() ? (uint32_t)time(nullptr) : 0;
+    resume_snapshot.epoch_unsure    = resume_snapshot.saved_epoch != 0 && !grill_clock::trusted() ? 1 : 0;
     resume_snapshot.history_clock_s = grill::history_now_s();
     for(int i = 0; i < 8; i++){
         resume::ProbeState& state = resume_snapshot.probes[i];

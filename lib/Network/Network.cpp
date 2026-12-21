@@ -6,6 +6,7 @@
 
 #include "Config.h"
 #include "Grill.h"
+#include "GrillClock.h"
 #include "SharedLock.h"
 
 constexpr int CONNECT_TIMEOUT_SECONDS = 10;
@@ -138,6 +139,7 @@ void event_wifi_connected(WiFiEvent_t event, WiFiEventInfo_t info)
     grill::wifi_connected = true;
 
     // UTC only: the clock tells a resumed cook how long the grill was off (main.cpp decide_resume())
+    grill_clock::trust_ntp();
     configTime(0, 0, "pool.ntp.org", "time.google.com");
 
     Serial.println("Connected to wifi");
