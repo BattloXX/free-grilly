@@ -820,7 +820,7 @@ void GrillConfig::factory_reset() {
 
     config::settings_storage.putBool("initialized", false);
     Serial.println("Nvram erased");
-    resume_store::erase();
+    resume_store::close();     // not just an erase: the probes task could save the cook again before the restart
 
     // Written after the erase, or it would be wiped along with everything else
     save_off_reason("factory_reset");

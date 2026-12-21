@@ -12,6 +12,7 @@
 #include "JsonUtilities.h"
 #include "NotifyEvents.h"
 #include "Probe.h"
+#include "Resume.h"
 #include "SharedLock.h"
 #include "Updater.h"
 
@@ -846,6 +847,7 @@ jsonResult JsonUtilities::clear_json_history(char* jsondata){
     SharedLock lock;    // the probes task writes the history
     grill::probe_history[probe_id - 1].clear();
     grill::resume_save_requested = true;    // or the cleared graph comes back after a restart
+    resume::cleared_graphs |= 1 << (probe_id - 1);     // or it comes back with a saved cook that waits for the clock
     probe->eta_seconds = history::ETA_UNKNOWN;
     probe->stalled = false;
     return {true, ""};

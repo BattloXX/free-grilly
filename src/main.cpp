@@ -726,12 +726,12 @@ void forget_resume(){
 // TIME'S UP (and notifies) once, through the alarm task.
 void restore_timers(const timers::TimerState* saved, uint8_t count, uint32_t gap_s){
     SharedLock lock;
+    uint8_t restored = 0;
     for(uint8_t t = 0; t < count; t++){
-        if(grill::timer_list.restore(saved[t], millis(), gap_s * 1000UL) < 0){
-            Serial.printf("Resume: no room for timer %s, 6 timers run\n", saved[t].name);
-        }
+        if(grill::timer_list.restore(saved[t], millis(), gap_s * 1000UL) >= 0){ restored++; }
+        else { Serial.printf("Resume: no room for timer %s, 6 timers run\n", saved[t].name); }
     }
-    Serial.printf("Resume: %u timer(s) carried on, %u s later\n", count, gap_s);
+    if(restored > 0){ Serial.printf("Resume: %u timer(s) carried on, %u s later\n", restored, gap_s); }
 }
 
 // Probes task: timers carried on without knowing the time wait for the clock, up to TIMER_WAIT_S
@@ -741,6 +741,8 @@ void restore_pending_timers(){
         uint32_t gap;
         if(resume::decide(pending_timer_epoch, (uint32_t)time(nullptr), &gap) == resume::RESTORE_KNOWN_GAP){
             restore_timers(pending_timers, pending_timer_count, gap);
+        } else {    // not an older cook: recheck_resume() dropped those timers already
+            Serial.printf("Resume: the clock is behind the time of the save, %u saved timer(s) dropped\n", pending_timer_count);
         }
         pending_timer_count = 0;
     } else if(uptime_s() >= TIMER_WAIT_S){
@@ -761,6 +763,23 @@ void recheck_resume(){
     grill::resume_save_requested = true;    // the file holds the old cook too
 }
 
+// Probes task: Clear history while the saved cook waits for the clock takes the graph out of that cook,
+// in the file too, or it would come back after another restart in the meantime
+void clear_waiting_graphs(){
+    uint8_t mask;
+    {
+        SharedLock lock;
+        mask = resume::cleared_graphs;
+        resume::cleared_graphs = 0;
+    }
+    if(mask == 0){ return; }
+    xSemaphoreTake(resume_mutex, portMAX_DELAY);
+    resume::clear_graphs(resume_snapshot, mask);
+    bool saved = resume_store::save(resume_snapshot);
+    xSemaphoreGive(resume_mutex);
+    if(!saved){ Serial.println("Resume: saving the cleared graph failed"); }
+}
+
 // Probes task: once the clock is known, or after CLOCK_WAIT_S without it, the saved graph comes back
 // with a gap for the time the grill was off. A snapshot older than 12 hours is another cook.
 void decide_resume(){
@@ -779,6 +798,7 @@ void decide_resume(){
         // still leaves a visible break in the graph.
         uint32_t off = gap > uptime ? gap : uptime;
         SharedLock lock;
+        resume::clear_graphs(resume_snapshot, resume::cleared_graphs);   // cleared since clear_waiting_graphs()
         grill::history_base_s = resume_snapshot.history_clock_s + off - uptime;
         uint32_t now_s = grill::history_now_s();
         for(int i = 0; i < 8; i++){
@@ -796,6 +816,8 @@ void decide_resume(){
         memcpy(pending_timers, resume_snapshot.timers, sizeof(pending_timers));
         pending_timer_count = timer_count;
         pending_timer_epoch = resume_snapshot.saved_epoch;
+    } else if(decision == resume::RESTORE_UNKNOWN_GAP && timer_count > 0){
+        Serial.printf("Resume: the time of the save is unknown, %u saved timer(s) dropped\n", timer_count);
     }
     if(decision != resume::DISCARD){
         Serial.printf("Resume: carried on the cook, off for %d s\n", (int)grill::resumed_off_s);
@@ -831,6 +853,8 @@ void capture_resume(){
 void save_resume_now(){
     // Not before decide_resume(): the file still holds the cook that may come back
     if(!resume_decided || resume_mutex == nullptr){ return; }
+    // Missing storage is logged once, at start-up; after a factory reset nothing may be saved
+    if(!resume_store::available()){ return; }
     xSemaphoreTake(resume_mutex, portMAX_DELAY);
     capture_resume();                                   // under the SharedLock
     bool saved = resume_store::save(resume_snapshot);   // the file write outside it
@@ -865,14 +889,14 @@ uint32_t resume_signature(){
 void save_resume_when_due(){
     uint32_t now = uptime_s();
     uint32_t signature = resume_signature();
-    bool connected = false;
-    for(int i = 0; i < 8; i++){ connected = connected || resume_probe(i)->connected; }
+    bool cooking = false;       // a probe is connected or a timer runs
+    for(int i = 0; i < 8; i++){ cooking = cooking || resume_probe(i)->connected; }
     {
         SharedLock lock;    // the timers
-        connected = connected || grill::timer_list.first_running(millis()) >= 0;
+        cooking = cooking || grill::timer_list.first_running(millis()) >= 0;
     }
 
-    bool periodic = connected && now - last_save_s >= SAVE_EVERY_S;
+    bool periodic = cooking && now - last_save_s >= SAVE_EVERY_S;
     bool changed  = signature != saved_signature && now - last_save_s >= SAVE_MIN_GAP_S;
     bool asked    = grill::resume_save_requested;
     if(!periodic && !changed && !asked){ return; }
@@ -984,7 +1008,7 @@ void task_probes(void* pvParameters) {
         check_steps();
         notify::check_probes();
 
-        if(!resume_decided){ decide_resume(); }
+        if(!resume_decided){ clear_waiting_graphs(); decide_resume(); }
         else { recheck_resume(); restore_pending_timers(); }
 
         // No samples until a saved cook is back in, or they would land before its history

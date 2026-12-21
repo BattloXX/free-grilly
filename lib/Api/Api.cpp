@@ -17,6 +17,7 @@
 #include "JsonUtilities.h"
 #include "Notify.h"
 #include "Presets.h"
+#include "Resume.h"
 #include "SharedLock.h"
 #include "Updater.h"
 #include "Web.h"
@@ -195,7 +196,7 @@ void post_api_time(){
     if(!is_json_request()) { return; }
     JsonDocument body;
     if(deserializeJson(body, web::webserver.arg("plain")) || !body["epoch"].is<uint32_t>()
-       || body["epoch"].as<uint32_t>() <= 1700000000){
+       || !resume::plausible_epoch(body["epoch"].as<uint32_t>())){
         web::webserver.send(400, "application/json", "{\"error\": \"epoch should be the seconds since 1970\"}");
         return;
     }
