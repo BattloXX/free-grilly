@@ -209,32 +209,6 @@ void test_eta_ignores_gaps(){
     TEST_ASSERT_NOT_EQUAL(ETA_UNKNOWN, h.eta_seconds(50.0f));
 }
 
-void test_eta_for_probe_unknown_when_not_connected(){
-    feed(60, 20.0f, 1.0f / 6.0f);
-    TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, eta_for_probe(h, false, 50.0f, 0.0f, false));
-}
-
-void test_eta_for_probe_unknown_in_range_mode(){
-    feed(60, 20.0f, 1.0f / 6.0f);
-    TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, eta_for_probe(h, true, 50.0f, 10.0f, false));
-}
-
-void test_eta_for_probe_unknown_when_target_is_zero(){
-    feed(60, 20.0f, 1.0f / 6.0f);
-    TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, eta_for_probe(h, true, 0.0f, 0.0f, false));
-}
-
-void test_eta_for_probe_converts_fahrenheit_target(){
-    feed(60, 20.0f, 1.0f / 6.0f);                      // rising 1 degree C per minute
-    int32_t eta = eta_for_probe(h, true, 122.0f, 0.0f, true);   // 122 F = 50 C
-    TEST_ASSERT_INT_WITHIN(30, 1212, eta);
-}
-
-void test_eta_for_probe_celcius_matches_eta_seconds(){
-    feed(60, 20.0f, 1.0f / 6.0f);
-    TEST_ASSERT_EQUAL_INT32(h.eta_seconds(50.0f), eta_for_probe(h, true, 50.0f, 0.0f, false));
-}
-
 // A cook: one sample at `start`, then an even climb from start + 2 to `end`, the last sample `seconds`
 // after the first. The step of 2 degrees makes the first sample the start of the cook.
 static void cook(float start, float end, int seconds){
@@ -379,6 +353,22 @@ void test_estimate_for_probe_only_in_target_mode(){
     TEST_ASSERT_INT_WITHIN(30, h.estimate(70.0f).seconds, estimate_for_probe(h, true, 158.0f, 0.0f, true).seconds);
 }
 
+static const char* text(int32_t seconds, bool rough){
+    static char out[16];
+    eta_text(out, sizeof(out), seconds, rough);
+    return out;
+}
+
+void test_eta_text(){
+    TEST_ASSERT_EQUAL_STRING("in 1:20", text(4800, false));
+    TEST_ASSERT_EQUAL_STRING("in 1:21", text(4801, false));      // rounded up to whole minutes
+    TEST_ASSERT_EQUAL_STRING("in ~3h",  text(10800, true));
+    TEST_ASSERT_EQUAL_STRING("in ~25m", text(1500, true));
+    TEST_ASSERT_EQUAL_STRING("in ~5m",  text(60, true));
+    TEST_ASSERT_EQUAL_STRING("in ~1h",  text(3540, true));       // not ~60m
+    TEST_ASSERT_EQUAL_STRING("in ~24h", text(86400, true));
+}
+
 void test_stall_flat_in_the_band_with_the_target_above(){
     feed(120, 70.0f, 0.01f);                            // 70.0 to 71.2 over 20 minutes
     TEST_ASSERT_TRUE(h.stalled(93.0f));
@@ -504,11 +494,6 @@ int main(int argc, char** argv){
     RUN_TEST(test_eta_unknown_when_recovery_too_short);
     RUN_TEST(test_eta_small_dip_does_not_restart_the_fit);
     RUN_TEST(test_eta_ignores_gaps);
-    RUN_TEST(test_eta_for_probe_unknown_when_not_connected);
-    RUN_TEST(test_eta_for_probe_unknown_in_range_mode);
-    RUN_TEST(test_eta_for_probe_unknown_when_target_is_zero);
-    RUN_TEST(test_eta_for_probe_converts_fahrenheit_target);
-    RUN_TEST(test_eta_for_probe_celcius_matches_eta_seconds);
     RUN_TEST(test_estimate_slow_curve);
     RUN_TEST(test_estimate_roast_curve);
     RUN_TEST(test_estimate_blends_in_the_line);
@@ -527,6 +512,7 @@ int main(int argc, char** argv){
     RUN_TEST(test_estimate_starts_over_after_a_clear);
     RUN_TEST(test_estimate_190_fahrenheit_is_slow);
     RUN_TEST(test_estimate_for_probe_only_in_target_mode);
+    RUN_TEST(test_eta_text);
     RUN_TEST(test_stall_flat_in_the_band_with_the_target_above);
     RUN_TEST(test_stall_needs_20_minutes);
     RUN_TEST(test_stall_not_while_climbing);

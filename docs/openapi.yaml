@@ -244,9 +244,17 @@ components:
                 type: integer
                 readOnly: true
                 description: >-
-                  Seconds until the target temperature at the current rate. -1 when unknown: not in
-                  target mode, not rising by at least 0.05 °C per minute, less than 3 minutes of
-                  readings, target reached, or more than 24 hours away.
+                  Seconds until the target temperature, from how far the cook is and how long that took,
+                  compared with the course of a typical cook. Near the target the current rate counts
+                  more. -1 when unknown: not in target mode, less than 10 % of the way, target reached,
+                  or more than 24 hours away.
+              eta_rough:
+                type: boolean
+                readOnly: true
+                description: >-
+                  True while eta_seconds is a rough estimate, better shown as a range: before 70 % of
+                  the way (85 % for targets from 87.5 °C), or when the cook started above 30 °C and only
+                  the current rate is known. False when eta_seconds is -1.
               stalled:
                 type: boolean
                 readOnly: true
@@ -299,6 +307,7 @@ components:
               target_temperature: 23.71832
               connected: true
               eta_seconds: -1
+              eta_rough: false
               stalled: false
               lid_open: false
 
@@ -493,9 +502,17 @@ components:
           type: integer
           readOnly: true
           description: >-
-            Seconds until the target temperature at the current rate. -1 when unknown: not in
-            target mode, not rising by at least 0.05 °C per minute, less than 3 minutes of
-            readings, target reached, or more than 24 hours away.
+            Seconds until the target temperature, from how far the cook is and how long that took,
+            compared with the course of a typical cook. Near the target the current rate counts
+            more. -1 when unknown: not in target mode, less than 10 % of the way, target reached,
+            or more than 24 hours away.
+        eta_rough:
+          type: boolean
+          readOnly: true
+          description: >-
+            True while eta_seconds is a rough estimate, better shown as a range: before 70 % of
+            the way (85 % for targets from 87.5 °C), or when the cook started above 30 °C and only
+            the current rate is known. False when eta_seconds is -1.
         stalled:
           type: boolean
           readOnly: true

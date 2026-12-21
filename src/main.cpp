@@ -717,6 +717,7 @@ void forget_resume(){
         notify::restore_watch(i, notify::ProbeWatch());
         grill::probe_history[i].clear();
         probe->eta_seconds = history::ETA_UNKNOWN;
+        probe->eta_rough   = false;
         probe->stalled     = false;
     }
     grill::resumed_off_s = -1;
@@ -925,8 +926,10 @@ void record_history(){
     for(int i = 0; i < 8; i++){
         Probe& probe = *probes[i];
         grill::probe_history[i].add(now_s, probe.connected, probe.celcius);
-        probe.eta_seconds = history::eta_for_probe(grill::probe_history[i], probe.connected,
+        history::Estimate estimate = history::estimate_for_probe(grill::probe_history[i], probe.connected,
                                                      probe.target_temperature, probe.minimum_temperature, fahrenheit);
+        probe.eta_seconds = estimate.seconds;
+        probe.eta_rough   = estimate.rough;
         probe.stalled = history::stalled_for_probe(grill::probe_history[i], probe.connected,
                                                    probe.target_temperature, probe.minimum_temperature, fahrenheit);
         bool range_mode = probe.connected && probe.target_temperature > 0 && probe.minimum_temperature > 0;

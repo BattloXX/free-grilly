@@ -1,4 +1,5 @@
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 // Temperature history of one probe, kept in RAM only (lost on restart). Plain C++ without
@@ -97,12 +98,13 @@ private:
     void track_start(uint32_t now_s, int16_t value);
 };
 
-// Time to target for a probe in target mode (target > 0, minimum <= 0), ETA_UNKNOWN otherwise.
+// estimate() for a probe in target mode (target > 0, minimum <= 0), unknown otherwise.
 // target and minimum are in the display unit; fahrenheit converts the target to Celsius first.
-int32_t eta_for_probe(const ProbeHistory& history, bool connected, float target, float minimum, bool fahrenheit);
-
-// The same for estimate()
 Estimate estimate_for_probe(const ProbeHistory& history, bool connected, float target, float minimum, bool fahrenheit);
+
+// The estimate on the grill's screen: "in 1:20" (rounded up to whole minutes), or "in ~3h" and
+// "in ~25m" when it is rough
+void eta_text(char* out, size_t size, int32_t seconds, bool rough);
 
 // Lid open: after a sharp drop in range mode, the "too low" alarm waits up to pause_s seconds for the
 // temperature to come back. It ends when the reading is back within 2 degrees of where it dropped
@@ -117,7 +119,7 @@ private:
     int16_t  before_  = NO_VALUE;
 };
 
-// Whether a probe in target mode is in the stall, false in any other mode. Units as eta_for_probe.
+// Whether a probe in target mode is in the stall, false in any other mode. Units as estimate_for_probe.
 bool stalled_for_probe(const ProbeHistory& history, bool connected, float target, float minimum, bool fahrenheit);
 
 }

@@ -1,4 +1,5 @@
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include "History.h"
 
@@ -287,13 +288,17 @@ Estimate estimate_for_probe(const ProbeHistory& history, bool connected, float t
     return history.estimate(fahrenheit ? (target - 32) / 1.8f : target);
 }
 
-int32_t eta_for_probe(const ProbeHistory& history, bool connected, float target, float minimum, bool fahrenheit){
-    // Only target mode has something to count down to. The target is in the display unit.
-    bool target_mode = connected && target > 0 && minimum <= 0;
-    if(!target_mode){ return ETA_UNKNOWN; }
-
-    float target_celcius = fahrenheit ? (target - 32) / 1.8f : target;
-    return history.eta_seconds(target_celcius);
+void eta_text(char* out, size_t size, int32_t seconds, bool rough){
+    if(!rough){
+        int minutes = (seconds + 59) / 60;
+        snprintf(out, size, "in %d:%02d", minutes / 60, minutes % 60);
+        return;
+    }
+    int minutes = (seconds + 150) / 300 * 5;     // to 5 minutes
+    if(minutes < 5){ minutes = 5; }
+    if(minutes < 60){ snprintf(out, size, "in ~%dm", minutes); return; }
+    int hours = (seconds + 1800) / 3600;
+    snprintf(out, size, "in ~%dh", hours);
 }
 
 }

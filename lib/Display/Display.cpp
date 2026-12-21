@@ -11,6 +11,7 @@
 #include "Display.h"
 #include "FoodTypes.h"
 #include "Grill.h"
+#include "History.h"
 #include "Probe.h"
 #include "Config.h"
 #include "Power.h"
@@ -465,10 +466,9 @@ bool disp::draw_screen_temp(void){
             if (!status_shown and get_stalled(connectedProbeInfo.second[i])) {
                 screen.drawStr(125 - screen.getStrWidth("STALL"), y_offset + 17, "STALL");
             } else if (!status_shown and eta >= 0) {
-                int minutes = (eta + 59) / 60;
-                char eta_text[16];
-                snprintf(eta_text, sizeof(eta_text), "in %d:%02d", minutes / 60, minutes % 60);
-                screen.drawStr(125 - screen.getStrWidth(eta_text), y_offset + 17, eta_text);
+                char text[16];
+                history::eta_text(text, sizeof(text), eta, get_eta_rough(connectedProbeInfo.second[i]));
+                screen.drawStr(125 - screen.getStrWidth(text), y_offset + 17, text);
             }
             if (current_minimum_temp <= 0 and current_target_temp > 0 and current_active_temp > current_target_temp){
                 screen.drawStr(125-screen.getStrWidth("READY"), y_offset+17, "READY");
@@ -637,13 +637,14 @@ bool disp::draw_screen_details(int connectedProbe){
     // status text
     screen.setFont(u8g2_font_profont10_tr); 
     screen.setCursor(3, 53); screen.printf(current_elapsed_time.c_str());
-    // Time until the target, rounded up to whole minutes
+    // Time until the target
     int32_t eta = get_eta(connectedProbe);
     if (get_stalled(connectedProbe)) {
         screen.drawStr(3, 62, "STALL");
     } else if (eta >= 0) {
-        int minutes = (eta + 59) / 60;
-        screen.setCursor(3, 62); screen.printf("in %d:%02d", minutes / 60, minutes % 60);
+        char text[16];
+        history::eta_text(text, sizeof(text), eta, get_eta_rough(connectedProbe));
+        screen.drawStr(3, 62, text);
     }
 
     if (current_minimum_temp <= 0 and current_target_temp > 0 and current_active_temp > current_target_temp){
@@ -859,6 +860,20 @@ bool disp::get_stalled(int connectedProbe) {
         case 6: return grill::probe_6.stalled;
         case 7: return grill::probe_7.stalled;
         case 8: return grill::probe_8.stalled;
+        default: return false;
+    }
+}
+
+bool disp::get_eta_rough(int connectedProbe) {
+    switch (connectedProbe) {
+        case 1: return grill::probe_1.eta_rough;
+        case 2: return grill::probe_2.eta_rough;
+        case 3: return grill::probe_3.eta_rough;
+        case 4: return grill::probe_4.eta_rough;
+        case 5: return grill::probe_5.eta_rough;
+        case 6: return grill::probe_6.eta_rough;
+        case 7: return grill::probe_7.eta_rough;
+        case 8: return grill::probe_8.eta_rough;
         default: return false;
     }
 }

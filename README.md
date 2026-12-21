@@ -93,8 +93,8 @@ Grilly+ is a fork of [Free-Grilly](https://github.com/epiecs/free-grilly) by [Ep
 - **Food icons** on the cards and on the grill's screen, so you see at a glance which probe is in the chicken.
 - **Probe editor:** name, alarm (off / target / range) with large steppers, probe type, calibration offset, and a large chart with temperature labels, a "30 min / Whole cook" switch, **Download CSV** and **Clear history**.
 - **Temperature history** on the grill: the last 30 minutes at 10 seconds per reading plus the whole cook at a coarser step, in a fixed ~5 KB, so even a 24-hour cook fits. It's kept until a restart, until a probe has been unplugged for more than 10 minutes, or until you clear it.
-- **Time to target**, worked out from the last 10 minutes of readings in target mode. After a sudden drop, such as opening the lid, it picks up again after about 3 minutes of climbing.
-- **Stall detection:** when brisket or pork shoulder sits flat for 20 minutes between 60 and 80 °C, the card says "In the stall" and the grill shows STALL, so you know why the time to target is gone.
+- **Time to target**, worked out from how far the cook is, how long that took and how a typical roast or low and slow cook goes. No pit probe needed. Early on it is a range ("ready in 2.5–4.5 h"), near the end a time ("ready in ~1h 20m"). It starts at 10 % of the way to the target. Put the probe in at the start of the cook: with food that is already warm it can only use the current rate.
+- **Stall detection:** when brisket or pork shoulder sits flat for 20 minutes between 60 and 80 °C, the card says "In the stall" and the grill shows STALL, so you know why the temperature stands still. The app keeps estimating when it will be ready.
 - **Lid open:** in range mode, opening the lid makes the grill temperature drop fast. Grilly+ notices and holds back the "too low" alarm for a few minutes while the grill recovers; the card says "Lid open".
 - **Alarm in the browser:** a dialog says which probe went off and why, with a big **Mute alarm** button. The page beeps along with the grill, vibrates on Android and shows a bell in the tab title. Switch it off per browser under **Settings › This browser**.
 - **Phone notifications** through Telegram, ntfy and/or Pushover for ready, almost ready, too hot or too cold, the stall, a step that is reached, a low battery (20 % and 10 %) and a timer that runs out, each with its own switch. They also arrive when the beeper is off. Set it up under **Settings › Notifications**, where each service folds open and shows whether it is set up, and tap **Send test**:
@@ -240,7 +240,7 @@ Any other **NTC** probe works as a `custom` probe if you know its reference temp
 
 The grill has a local JSON API, documented in [openapi.yaml](docs/openapi.yaml) ([view it online](https://editor-next.swagger.io/?url=https://raw.githubusercontent.com/bardesss/grilly-plus/refs/heads/master/docs/openapi.yaml)). Some highlights:
 
-- `GET /api/grill` and `GET /api/probes`: live status and probe readings, with `eta_seconds` per probe; `/api/grill` also has `update_available`.
+- `GET /api/grill` and `GET /api/probes`: live status and probe readings, with `eta_seconds` and `eta_rough` per probe; `/api/grill` also has `update_available`.
 - `GET /api/info`: which firmware runs and which features (`capabilities`) it has, for apps and integrations.
 - `GET /api/history` and `POST /api/history/clear`: the temperature history.
 - `GET /api/update/latest`, `POST /api/update/check` and `POST /api/update/install`: updating from GitHub.
