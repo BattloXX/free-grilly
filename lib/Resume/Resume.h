@@ -72,4 +72,17 @@ bool flags_apply(const ProbeState& state, float target, float minimum);
 // number of steps changed
 uint8_t steps_done_for(const ProbeState& state, const steps::StepList& current);
 
+// The graphs (bit n = probe n + 1) cleared since start-up. The probes task takes them out of a saved
+// cook that is still waiting for the clock, or carrying it on would bring them back. Under SharedLock.
+extern uint8_t cleared_graphs;
+
+// Empties the graphs in mask, the rest of the cook stays
+void clear_graphs(Snapshot& snapshot, uint8_t mask);
+
+// A clock an app may set: after November 2023 and before 2038. time_t is a signed 32-bit number on
+// the grill, so it can't count past 19 January 2038.
+constexpr uint32_t MIN_EPOCH = 1700000000;
+constexpr uint32_t MAX_EPOCH = 2145916800;       // 2038-01-01 00:00 UTC
+bool plausible_epoch(uint32_t epoch);
+
 }  // namespace resume

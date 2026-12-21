@@ -158,6 +158,50 @@ void test_restored_rest_timer_replaces_a_fresh_one(){
     TEST_ASSERT_TRUE(list.has_rest_for(3));
 }
 
+// A damaged state never gives more time than the timer's own length
+void test_restore_caps_time_left_at_the_length(){
+    TimerState saved;
+    memset(&saved, 0, sizeof(saved));
+    strcpy(saved.name, "Flip");
+    saved.length_ms    = 10 * 60000UL;
+    saved.remaining_ms = 15 * 60000UL;
+    TimerList list;
+    int slot = list.restore(saved, 30000, 2 * 60000UL);
+    TEST_ASSERT_EQUAL_INT(0, slot);
+    TEST_ASSERT_EQUAL_UINT32(10 * 60000UL, list.at(slot).length_ms);
+    TEST_ASSERT_EQUAL_UINT32(8 * 60000UL, list.remaining_ms(slot, 30000));
+}
+
+void test_restore_ends_a_name_without_nul(){
+    TimerState saved;
+    memset(&saved, 0, sizeof(saved));
+    memset(saved.name, 'x', sizeof(saved.name));
+    saved.length_ms    = 10 * 60000UL;
+    saved.remaining_ms = 10 * 60000UL;
+    TimerList list;
+    int slot = list.restore(saved, 0, 0);
+    TEST_ASSERT_EQUAL_INT(0, slot);
+    TEST_ASSERT_EQUAL_STRING("xxxxxxxxxxxxxxxxxxxxxxxx", list.at(slot).name);   // NAME_LENGTH bytes
+}
+
+void test_restore_into_a_full_list(){
+    TimerState saved;
+    memset(&saved, 0, sizeof(saved));
+    strcpy(saved.name, "Flip");
+    saved.length_ms    = 10 * 60000UL;
+    saved.remaining_ms = 5 * 60000UL;
+    TimerList list;
+    for(int i = 0; i < 5; i++){ list.start("t", 20 * 60000UL, 0, 0); }
+    list.start("Rest: Brisket", 60 * 60000UL, 3, 0);
+    TEST_ASSERT_EQUAL_INT(-1, list.restore(saved, 0, 0));
+    TEST_ASSERT_EQUAL(MAX_TIMERS, list.count());
+    for(int i = 0; i < 5; i++){ TEST_ASSERT_EQUAL_STRING("t", list.at(i).name); }
+    // A rest timer still fits: it takes the slot of the running one of its probe
+    saved.probe = 3;
+    TEST_ASSERT_EQUAL_INT(5, list.restore(saved, 0, 0));
+    TEST_ASSERT_EQUAL_UINT32(5 * 60000UL, list.remaining_ms(5, 0));
+}
+
 void test_check_start(){
     TEST_ASSERT_NULL(check_start("Flip", 20));
     TEST_ASSERT_NULL(check_start("", 1));
@@ -181,5 +225,8 @@ int main(int argc, char** argv){
     RUN_TEST(test_export_and_restore_keeps_remaining);
     RUN_TEST(test_ran_out_while_off_fires_once);
     RUN_TEST(test_restored_rest_timer_replaces_a_fresh_one);
+    RUN_TEST(test_restore_caps_time_left_at_the_length);
+    RUN_TEST(test_restore_ends_a_name_without_nul);
+    RUN_TEST(test_restore_into_a_full_list);
     return UNITY_END();
 }

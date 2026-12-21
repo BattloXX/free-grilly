@@ -98,4 +98,16 @@ uint8_t steps_done_for(const ProbeState& state, const steps::StepList& current){
     return mask;
 }
 
+uint8_t cleared_graphs = 0;
+
+void clear_graphs(Snapshot& snapshot, uint8_t mask){
+    for(int i = 0; i < 8; i++){
+        if(mask & (1 << i)){ snapshot.probes[i].history.clear(); }
+    }
+}
+
+bool plausible_epoch(uint32_t epoch){
+    return epoch > MIN_EPOCH && epoch < MAX_EPOCH;
+}
+
 }  // namespace resume

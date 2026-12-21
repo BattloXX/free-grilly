@@ -189,6 +189,34 @@ void test_steps_done_for(){
     TEST_ASSERT_EQUAL(0, steps_done_for(state, list_of(one, 1)));
 }
 
+// Clear history while the saved cook waits for the clock: only those graphs go, the rest of the cook
+// stays, and the gap added when the cook carries on doesn't bring anything back
+void test_clear_graphs(){
+    fill(snapshot);
+    clear_graphs(snapshot, 0);
+    TEST_ASSERT_EQUAL_INT(50, snapshot.probes[0].history.fine_count());
+    TEST_ASSERT_EQUAL_INT(50, snapshot.probes[1].history.fine_count());
+    clear_graphs(snapshot, 1 << 1);
+    TEST_ASSERT_EQUAL_INT(50, snapshot.probes[0].history.fine_count());
+    TEST_ASSERT_EQUAL_INT(0, snapshot.probes[1].history.fine_count());
+    TEST_ASSERT_EQUAL_INT(0, snapshot.probes[1].history.coarse_count());
+    snapshot.probes[1].history.add_gap(8000, 600);
+    TEST_ASSERT_EQUAL_INT(0, snapshot.probes[1].history.fine_count());
+    TEST_ASSERT_EQUAL_UINT8(0b01, snapshot.probes[1].step_done);
+    TEST_ASSERT_EQUAL_UINT8(2, snapshot.timer_count);
+    TEST_ASSERT_EQUAL_UINT32(1795400000, snapshot.saved_epoch);
+}
+
+void test_plausible_epoch(){
+    TEST_ASSERT_FALSE(plausible_epoch(0));
+    TEST_ASSERT_FALSE(plausible_epoch(1700000000));
+    TEST_ASSERT_TRUE(plausible_epoch(1700000001));
+    TEST_ASSERT_TRUE(plausible_epoch(1795400000));
+    TEST_ASSERT_TRUE(plausible_epoch(MAX_EPOCH - 1));
+    TEST_ASSERT_FALSE(plausible_epoch(MAX_EPOCH));
+    TEST_ASSERT_FALSE(plausible_epoch(0xFFFFFFFF));
+}
+
 int main(int argc, char** argv){
     UNITY_BEGIN();
     RUN_TEST(test_round_trip);
@@ -201,5 +229,7 @@ int main(int argc, char** argv){
     RUN_TEST(test_steps_done_for);
     RUN_TEST(test_round_trip_with_timers);
     RUN_TEST(test_older_version_is_ignored);
+    RUN_TEST(test_clear_graphs);
+    RUN_TEST(test_plausible_epoch);
     return UNITY_END();
 }
