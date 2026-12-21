@@ -403,7 +403,13 @@ The web app lives in `web/`: plain HTML, CSS and JavaScript, with no build step 
 2. Run `python tools/dev_server.py --mock` for mock data, or `python tools/dev_server.py <grill-ip>` to use a real grill.
 3. Open http://localhost:8000 and reload after each change.
 
-`pio run` builds the web app into the firmware automatically: one gzipped page, without comments and indentation, at most 50 KB. Comments are free, so write them; just keep strings and template literals on one line, because lines are trimmed.
+Building the firmware needs [Node.js](https://nodejs.org) 18 or newer. Run this once per checkout, and again when `package-lock.json` changes; it installs esbuild, which minifies the web app:
+
+```
+npm ci
+```
+
+`pio run` then builds the web app into the firmware automatically: one minified and gzipped page, at most 50 KB. Comments are free, so write them.
 
 Tests (they also run in CI on every pull request):
 

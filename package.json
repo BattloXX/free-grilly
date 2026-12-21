@@ -1,0 +1,8 @@
+{
+  "name": "grilly-plus-web-build",
+  "description": "Minifier for the web page, used by tools/build_web.py",
+  "private": true,
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

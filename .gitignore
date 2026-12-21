@@ -79,5 +79,8 @@ docs/plans/
 # Python caches
 __pycache__/
 
+# esbuild for tools/build_web.py, installed by npm ci
+node_modules/
+
 # Generated from web/ by tools/build_web.py
 lib/Website/WebApp.h
