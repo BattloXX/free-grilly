@@ -197,6 +197,21 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual([], data["probes"][0]["coarse"]["values"])
         mock_api.CLEARED_AT.pop(1, None)
 
+    def test_rough_and_stalled_estimates(self):
+        def probe(number):
+            return mock_api.handle("GET", "/api/grill", None)[1]["probes"][number - 1]
+        rough = [p for p in mock_api.handle("GET", "/api/probes", None)[1] if p["eta_rough"]]
+        self.assertTrue(all(p["eta_seconds"] > 0 for p in rough))
+        self.assertFalse(probe(4)["eta_rough"])     # no target, so no estimate to be rough
+        before = probe(1)["eta_seconds"]
+        self.assertGreater(before, 0)
+        mock_api.STALLED.add(1)
+        try:
+            self.assertTrue(probe(1)["stalled"])
+            self.assertAlmostEqual(before, probe(1)["eta_seconds"], delta=120)
+        finally:
+            mock_api.STALLED.discard(1)
+
     def test_probes_report_eta_seconds(self):
         _, data = mock_api.handle("GET", "/api/grill", None)
         self.assertIn("eta_seconds", data["probes"][0])
