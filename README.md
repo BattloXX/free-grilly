@@ -73,6 +73,7 @@ Grilly+ is a fork of [Free-Grilly](https://github.com/epiecs/free-grilly) by [Ep
 - [Supported probes](#supported-probes)
 - [Integrations: API, MQTT, Home Assistant](#integrations)
 - [Development](#development)
+- [Build your own (concept)](#build-your-own-concept)
 - [Contributing](#contributing)
 - [Built with AI](#built-with-ai)
 - [Disclaimer](#disclaimer)
@@ -419,7 +420,13 @@ python -m unittest discover -s tools -p "test_*.py"
 pio test -e native     # firmware logic (history, time to target, low battery, updates, password reset); needs a host C++ compiler
 ```
 
-Building your own Grilly+ hardware? [docs/diy_hardware.md](docs/diy_hardware.md) is a work-in-progress design for a DIY unit.
+## Build your own (concept)
+
+No Grilleye Max? There is a design for a DIY thermometer with 4 or 8 probes, made from off-the-shelf modules: [docs/diy_hardware.md](docs/diy_hardware.md).
+
+**It's a concept: nobody has built one yet, and there is no firmware for it yet.** On paper it works. The design is based on datasheets and calculations, so expect to solve a few things yourself.
+
+Like to tinker? Give it a try. You can already build the hardware and take the [open measurements](https://github.com/bardesss/grilly-plus/issues/175), and an experimental firmware for the first builders is planned in [issue 174](https://github.com/bardesss/grilly-plus/issues/174). Tell us what worked and what didn't: the first builds decide what the final design looks like.
 
 ## Contributing
 

@@ -1,7 +1,16 @@
-# Grilly+ DIY unit — hardware (WIP)
+# Grilly+ DIY unit — hardware (concept)
 
-Status: **work in progress**, hardware only. Firmware support (a `diy` build variant) gets its own
-design later; nothing here changes the Grilleye firmware. No unit has been built from this document yet.
+> [!IMPORTANT]
+> **This is a concept. Nobody has built one yet.** On paper it works: the design comes from datasheets,
+> schematics and calculations, not from a tested unit. There is no firmware for it yet either; an
+> experimental version for the first builders is planned in
+> [issue 174](https://github.com/bardesss/grilly-plus/issues/174).
+>
+> You're encouraged to try it. Follow the [build and test order](#build-and-test-order), check each step
+> with a multimeter, and share your results in
+> [issue 175](https://github.com/bardesss/grilly-plus/issues/175), also when something doesn't work.
+> It uses a lithium-ion cell, so read [Battery and charging](#battery-and-charging) first. You build it at
+> your own risk.
 
 Goal: a standalone 8-probe thermometer that behaves like a Grilleye — screen, buzzer, one button,
 battery with fuel gauge, "off" = deep sleep — built from off-the-shelf modules on perfboard.
@@ -54,8 +63,9 @@ All I²C pull-ups sit on the switched rail, so nothing back-feeds an unpowered c
 | Buzzer (PWM tone) | 25 | D2 | Via NPN |
 | Peripheral rail enable | 26 | D3 | **Active low** (P-MOSFET gate) |
 | Power button / wake | 35 | A3 | ext0 wake, same GPIO as the Grilleye; input-only, needs the external pull-up |
-| Spare | 0, 2, 12, 15, 36, 39 | | 0/2/12/15 are strapping pins, 2 also drives the onboard LED: avoid for new outputs. 36/39 are input-only |
-| Not spare | 34 | A2 | Wired on the board to a 1 MΩ / 1 MΩ battery divider: reads half the battery voltage |
+| USB detection | 39 | A1 | Half of VCC, see [USB detection](#usb-detection); input-only |
+| Battery voltage | 34 | A2 | Wired on the board to a 1 MΩ / 1 MΩ divider: half the battery voltage |
+| Spare | 0, 2, 12, 15, 36 | | 0/2/12/15 are strapping pins, 2 also drives the onboard LED: avoid for new outputs. 36 is input-only |
 
 Do not use GPIO 5 (onboard WS2812 data line). GPIO 27 (onboard user button) and 32/33 aren't on the
 headers. The [V1.0 schematic][fb-sch] does show GPIO 16 (D11) and 17 (D10) on a header, but DFRobot's pin table
@@ -171,6 +181,16 @@ From the [EA DOGM128-6 datasheet][dogm]:
 - Rough runtime: 12–20 h with WiFi and backlight on. Deep sleep: ~30 µA total → years, *if* the
   FireBeetle reaches the user-measured figures below.
 
+### USB detection
+
+The fuel gauge can't tell reliably whether the unit is charging, so the firmware will compare VCC with
+the battery voltage. DFRobot measured about 4.7 V on VCC with USB and about 4 V on battery.
+
+- 1 MΩ from the VCC pin to GPIO 39 and 1 MΩ from GPIO 39 to GND: the same divider the board already has
+  from the battery to GPIO 34. Never connect VCC to a GPIO without the divider.
+- 100 nF from GPIO 39 to GND and 100 nF from GPIO 34 to GND. They steady the reading.
+- Extra draw: about 2 µA.
+
 ### FireBeetle prep
 
 - **Cut the low-power pad** (the thin trace marked on the board). DFRobot only says this saves
@@ -198,6 +218,7 @@ is E-B-C** (flat side facing you, legs down), and the LM4040 TO-92 has a pin tha
 | **Probe n** (1–8) | 10 kΩ bottom → jack n tip, and → 1 kΩ → ADS input (#1 A0–A3 = probes 1–4, #2 A0–A3 = probes 5–8) with 100 nF to GND on the ADS side |
 | **Rail enable** | GPIO26 → AO3401 gate (pin 1), 100 kΩ to 3V3 |
 | **Button** | GPIO35 → button → GND, 100 kΩ to 3V3, optional 100 nF across the button |
+| **USB detection** | FireBeetle VCC → 1 MΩ → GPIO39 → 1 MΩ → GND; 100 nF from GPIO39 to GND and from GPIO34 to GND |
 | **LCD** | GPIO18 → SCL (pin 37), GPIO23 → SI (36), GPIO19 → CS1B (40), GPIO13 → A0 (38), GPIO14 → RST (39); VSS (26, 33) → GND; nine 1 µF capacitors as listed under [LCD module](#lcd-module) |
 | **Backlight** | GPIO4 → 1 kΩ → NPN base (100 kΩ base → GND); collector → backlight cathodes C1–C3 (LCD pins 18–20). RAIL → 150 Ω → anode, once for each of A1–A3 (pins 1–3) |
 | **Buzzer** | GPIO25 → 1 kΩ → NPN base (100 kΩ base → GND); collector → buzzer −; 1N4148 across the buzzer, band (cathode) to RAIL |
@@ -291,12 +312,13 @@ perfboard side by side.
 | 8 | 10 kΩ 0.1 % 25 ppm resistor | 8× 0.5 | Divider resistors |
 | 8 | 1 kΩ resistor | | ADC input series resistors |
 | 1 | 270 Ω resistor | | Reference bias |
+| 2 | 1 MΩ resistor | | USB detection |
 | 4 | 100 kΩ resistor | | Rail gate pull-up, button pull-up, 2× NPN base pull-down |
 | 2 | 1 kΩ resistor | | NPN base resistors |
 | 2 | BC337 or S8050 NPN | | Backlight, buzzer |
 | 1 | AO3401A P-MOSFET + SOT-23 → DIP adapter | 1 | Peripheral rail |
 | 1 | 1N4148 | | Buzzer flyback |
-| ~12 | 100 nF ceramic | | 8× channel filter, reference, decoupling |
+| ~14 | 100 nF ceramic | | 8× channel filter, 2× USB detection, reference, decoupling |
 | 1 | 10 µF | | Reference |
 | 1 | Passive buzzer / magnetic transducer, 3 V (e.g. Same Sky, formerly CUI, CMT-0904-85T: 90 mA, 2.73 kHz) | 2 | Must be passive (tone-driven) |
 | 8 | 2.5 mm stereo panel-mount jack | 8× 1 | Fit only 4 for a 4-probe build |
@@ -329,6 +351,7 @@ These need real parts. Note the results here.
 | Deep sleep current | Low-power pad cut, battery supply, multimeter in series on µA | Below ~50 µA for the whole unit |
 | Charging current | Ammeter in series with a partly empty cell, on USB | 500–600 mA |
 | Running while charging | Unplug and replug USB with the unit on | No restart, and the cell still charges while the unit runs |
+| USB detection | Voltage on VCC and on the battery, on USB and on battery, with a full and a nearly empty cell | At least 0.15 V apart on USB, under 0.08 V apart on battery |
 | Empty jack | ADS1115 reading at ±4.096 V, nothing plugged in | About 2.494 V with VREF at 2.500 V |
 | ADC loading | 100 kΩ 0.1 % resistor in a plug, ADS1115 against VREF | About 2.267 V instead of the ideal 2.273 V |
 | Display contrast | Start at `setContrast(88)` | Dark pixels without a grey background |
