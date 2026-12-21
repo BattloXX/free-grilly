@@ -1,5 +1,10 @@
 # Changelog (firmware only)
 
+## Unreleased
+
+### Firmware
+- Waking the screen no longer sends a command in the middle of a screen update, which could garble the picture or leave the screen off. A button press during an update shows its page right after it
+
 ## 2026-12-21
 Fixes for a cook that carries on after a restart: a cleared graph stays cleared, and a factory reset really forgets the old cook. Grills on 2026-11-22 or later install it under Settings > Firmware updates with one tap.
 
