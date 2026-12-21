@@ -4,6 +4,7 @@
 #include <utility>
 #include <WiFi.h>
 #include <chrono>
+#include <atomic>
 #include "esp_timer.h"
 #include <string>
 
@@ -18,7 +19,7 @@
 
 U8G2_ST7565_64128N_F_4W_SW_SPI screen(U8G2_R2, /* clock=*/ 18, /* data=*/ 23, /* cs=*/ 5, /* dc=*/ 17, /* reset=*/ 16); 
 bool is_critical_battery_flash          = false;
-bool is_display_updating                = false;
+std::atomic<bool> is_display_updating{false};   // taken by display_update, which the screen and button tasks both call
 int notification_offset                 = 0;
 int current_screen_page                 = 0;
 String current_active_name              = "";
@@ -270,8 +271,8 @@ bool disp::screen_pwr(status_type type){
 
 
 bool disp::display_update(void) {
-    if(is_display_updating) {return true;}  //* prevent mulitple simultanious display updates 
-    is_display_updating = true;
+    // Checked and set in one step, so two tasks can never both get past it. The second one skips its update.
+    if(is_display_updating.exchange(true)) {return true;}
     blink_phase = !blink_phase;
     if (config::backlight_timeout_minutes > 0 and millis_backlight_timeout + (config::backlight_timeout_minutes * 60000) < millis()) {
         screen_background_pwr(DISABLE);
