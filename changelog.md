@@ -1,11 +1,14 @@
 # Changelog (firmware only)
 
-## Unreleased
+## 2026-12-21
+Fixes for a cook that carries on after a restart: a cleared graph stays cleared, and a factory reset really forgets the old cook. Grills on 2026-11-22 or later install it under Settings > Firmware updates with one tap.
 
 ### Firmware
 - Clear history in the first 2 minutes after a restart now sticks. The cleared graph used to come back when the grill carried on the saved cook
 - After a factory reset the old cook can no longer come back: a save that ran at the same moment could write it again
 - `POST /api/time` refuses a time from 2038 on, which the grill's clock can't count to
+- Connecting to WiFi no longer waits for a lookup of an internet address, which could take a while on a network without internet
+- Two screen updates at the same moment can no longer draw over each other
 - The serial log says when saved timers are dropped because the clock is behind the time of the save or that time is unknown, counts only the timers that really carried on, and no longer repeats "saving the cook failed" when the storage can't be used
 
 ## 2026-12-05.1
