@@ -47,7 +47,7 @@ def minify(files):
 def inline_page(web_dir):
     """Returns index.html with its stylesheet and scripts minified and inlined, in the order they appear."""
     html = read(web_dir, "index.html")
-    pattern = r'<link rel="stylesheet" href="([^"]+)">|<script src="([^"]+)"></script>'
+    pattern = r'<link rel="stylesheet" href="([^"]+)">|<script src="([^"]+)"></script[^>]*>'
     files = [{"code": read(web_dir, css or js), "loader": "css" if css else "js"}
              for css, js in re.findall(pattern, html)]
     minified = iter(minify(files))

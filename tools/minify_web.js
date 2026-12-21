@@ -10,4 +10,5 @@ const files = JSON.parse(fs.readFileSync(0, "utf8"));
 // Without a bundle or output format esbuild leaves top level names alone; the scripts share those
 const minified = files.map(({ code, loader }) =>
   transformSync(code, { loader, minify: true, charset: "utf8", target: TARGET }).code.trim());
-fs.writeFileSync(1, JSON.stringify(minified));
+// Not writeFileSync: on Linux that fails with EAGAIN when the pipe to build_web.py is full
+process.stdout.write(JSON.stringify(minified));
