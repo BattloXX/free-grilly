@@ -1,17 +1,19 @@
 # Changelog (firmware only)
 
-## Unreleased
+## 2026-12-21.1
+A better time to target, and a saved cook that a wrong clock can't throw away. Grills on 2026-11-22 or later install it under Settings > Firmware updates with one tap.
 
 ### Firmware
 - A wrong time from a device on your WiFi can no longer make the grill throw away a saved cook. On home WiFi only the time from the internet can say a cook is older than 12 hours; without home WiFi a phone on the grill's hotspot can
 - On home WiFi without internet, the grill takes the app's time after 2 minutes, so saved timers can still carry on
 - When the time arrives late, the hours the grill has been on no longer count as time it was off, which could drop a running cook as too old
 - Waking the screen no longer sends a command in the middle of a screen update, which could garble the picture or leave the screen off. A button press during an update shows its page right after it
-- Better time to target: it compares the cook with how a typical roast or low and slow cook goes, instead of only looking at the last 10 minutes. It also has an estimate in the stall, and doesn't need a pit probe. Early estimates are marked as rough (`eta_rough` in the API and over MQTT)
+- Better time to target: it compares the cook with how a typical roast or low and slow cook goes, instead of only looking at the last 10 minutes. It also has an estimate in the stall, and doesn't need a pit probe. Early estimates are marked as rough (`eta_rough` in the API and over MQTT). It comes from simulated cooks and has not been checked against real ones yet
 - Install this update between cooks: a cook that was saved by an older version can't be carried on
 
 ### App
 - The app sends its time again every 30 seconds while the grill doesn't know it, instead of only once
+- The page the grill sends is minified: 40 KB instead of 49 KB. Building the firmware now needs Node.js and one `npm ci`
 
 ## 2026-12-21
 Fixes for a cook that carries on after a restart: a cleared graph stays cleared, and a factory reset really forgets the old cook. Grills on 2026-11-22 or later install it under Settings > Firmware updates with one tap.
