@@ -1,11 +1,12 @@
-"""Tests for tools/build_web.py: python -m unittest discover -s tools -p "test_*.py" """
+"""Tests for tools/build_web.py: python -m unittest discover -s tools -p "test_*.py"
+They need Node.js and one `npm ci`."""
 import importlib.util
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("build_web", os.path.join(HERE, "build_web.py"))
@@ -34,7 +35,7 @@ class InlinePageTest(unittest.TestCase):
 
             self.assertEqual(page,
                              "<style>\nbody{color:red}\n</style>"
-                             "<script>\nlet a = 1;\n</script><script>\nlet b = 2;\n</script>")
+                             "<script>\nlet a=1;\n</script><script>\nlet b=2;\n</script>")
 
     def test_missing_file_fails(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -43,17 +44,46 @@ class InlinePageTest(unittest.TestCase):
                 build_web.inline_page(folder)
 
 
-class StripTest(unittest.TestCase):
-    def test_js_loses_comment_lines_indentation_and_empty_lines(self):
-        source = "// header\nconst A = (() => {\n\n  // why\n  let x = 1;   // keeps an end comment\n  return x;\n})();\n"
-        self.assertEqual(build_web.strip_js(source),
-                         "const A = (() => {\nlet x = 1;   // keeps an end comment\nreturn x;\n})();")
+class MinifyTest(unittest.TestCase):
+    def minify(self, code, loader):
+        return build_web.minify([{"code": code, "loader": loader}])[0]
 
-    def test_css_loses_block_comments(self):
-        source = "/* Cards */\n.card {\n  color: red; /* why */\n}\n/* two\n   lines */\n.b { }\n"
-        self.assertEqual(build_web.strip_css(source), ".card {\ncolor: red;\n}\n.b { }")
+    def test_js_loses_comments_and_shortens_local_names(self):
+        code = self.minify("// header\nfunction area(width, height) {\n  // why\n  return width * height; // end\n}\n", "js")
+        self.assertNotIn("//", code)
+        self.assertNotIn("width", code)
+        self.assertIn("function area(", code)
 
-    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_css_loses_comments_and_whitespace(self):
+        code = self.minify("/* Cards */\n.card {\n  color: red; /* why */\n}\n", "css")
+        self.assertEqual(code, ".card{color:red}")
+
+    def test_text_stays_as_it_is(self):
+        code = self.minify("const T = `20 \u00b0C\n  next`;", "js")
+        self.assertIn("\u00b0C\n  next", code)
+
+    def test_closing_script_tag_in_a_string_cannot_end_the_script(self):
+        self.assertNotIn("</script>", self.minify('const T = "</script>";', "js"))
+
+    def test_syntax_error_stops_the_build(self):
+        with self.assertRaises(SystemExit):
+            self.minify("const = 1;", "js")
+
+    def test_missing_node_stops_the_build_with_a_hint(self):
+        with mock.patch.object(build_web.subprocess, "run", side_effect=FileNotFoundError):
+            with self.assertRaisesRegex(SystemExit, "npm ci"):
+                self.minify("let a = 1;", "js")
+
+    def test_names_shared_between_the_real_scripts_survive(self):
+        web_dir = os.path.join(os.path.dirname(HERE), "web")
+        page = build_web.inline_page(web_dir)
+        names = []
+        for script in re.findall(r'<script src="([^"]+)">', build_web.read(web_dir, "index.html")):
+            names += re.findall(r"^(?:async )?(?:const|let|var|function|class) (\w+)", build_web.read(web_dir, script), flags=re.M)
+        self.assertGreater(len(names), 10)
+        for name in names:
+            self.assertRegex(page, r"(?:const|let|var|function|class|,) ?%s\b" % name)
+
     def test_every_script_of_the_real_page_still_parses(self):
         page = build_web.inline_page(os.path.join(os.path.dirname(HERE), "web"))
         scripts = re.findall(r"<script>\n(.*?)\n</script>", page, flags=re.S)

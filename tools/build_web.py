@@ -1,13 +1,16 @@
 """Builds the web frontend into lib/Website/WebApp.h.
 
-Inlines the stylesheet and scripts that web/index.html references into one page, gzips it and
-writes it as a C byte array with an ETag. PlatformIO runs this before every build (extra_scripts in
-platformio.ini). It can also be run by hand: python tools/build_web.py
+Minifies the stylesheet and scripts that web/index.html references, inlines them into one page, gzips
+it and writes it as a C byte array with an ETag. PlatformIO runs this before every build (extra_scripts
+in platformio.ini). It can also be run by hand: python tools/build_web.py
+Needs Node.js and one `npm ci` in the project folder, for esbuild.
 """
 import gzip
 import hashlib
+import json
 import os
 import re
+import subprocess
 
 MAX_GZIP_BYTES = 50 * 1024
 
@@ -25,32 +28,35 @@ def read(folder, name):
         return f.read()
 
 
-def strip_lines(text):
-    """Drops indentation, empty lines and lines that are only a // comment. Code and the comments at
-    the end of a line stay, so this is safe as long as no string or template literal spans lines
-    (test_build_web checks the result still parses)."""
-    lines = (line.strip() for line in text.split("\n"))
-    return "\n".join(line for line in lines if line and not line.startswith("//"))
-
-
-def strip_js(text):
-    return strip_lines(text)
-
-
-def strip_css(text):
-    """Also drops /* comments */, which CSS has instead of //."""
-    return strip_lines(re.sub(r"/\*.*?\*/", "", text, flags=re.S))
+def minify(files):
+    """Minifies a list of {"code", "loader"} ("js" or "css") with esbuild, in one Node.js run. Stops the
+    build when that fails: falling back to the full source could ship a different page unnoticed."""
+    script = os.path.join(PROJECT_DIR, "tools", "minify_web.js")
+    try:
+        result = subprocess.run(["node", script], input=json.dumps(files).encode("utf-8"), capture_output=True)
+    except FileNotFoundError:
+        raise SystemExit("build_web: Node.js not found. Install it and run `npm ci` in the project folder")
+    if result.returncode != 0:
+        error = result.stderr.decode("utf-8", "replace")
+        if "Cannot find module 'esbuild'" in error:
+            raise SystemExit("build_web: esbuild not found. Run `npm ci` in the project folder")
+        raise SystemExit("build_web: minifying failed\n" + error)
+    return json.loads(result.stdout.decode("utf-8"))
 
 
 def inline_page(web_dir):
-    """Returns index.html with its stylesheet and scripts inlined, in the order they appear, without
-    comments and indentation: about 8 KB less after gzip."""
+    """Returns index.html with its stylesheet and scripts minified and inlined, in the order they appear."""
     html = read(web_dir, "index.html")
-    html = re.sub(r'<link rel="stylesheet" href="([^"]+)">',
-                  lambda m: "<style>\n" + strip_css(read(web_dir, m.group(1))) + "\n</style>", html)
-    html = re.sub(r'<script src="([^"]+)"></script>',
-                  lambda m: "<script>\n" + strip_js(read(web_dir, m.group(1))) + "\n</script>", html)
-    return html
+    pattern = r'<link rel="stylesheet" href="([^"]+)">|<script src="([^"]+)"></script>'
+    files = [{"code": read(web_dir, css or js), "loader": "css" if css else "js"}
+             for css, js in re.findall(pattern, html)]
+    minified = iter(minify(files))
+
+    def inline(match):
+        tag = "style" if match.group(1) else "script"
+        return "<%s>\n%s\n</%s>" % (tag, next(minified), tag)
+
+    return re.sub(pattern, inline, html)
 
 
 def byte_rows(data):

@@ -36,6 +36,10 @@ jobs:
       - name: Install PlatformIO
         run: pip install platformio==6.2.0
 
+      # esbuild, which tools/build_web.py minifies the web app with. It works without its install script
+      - name: Install the web minifier
+        run: npm ci --ignore-scripts
+
       - name: Build script tests
         run: python -m unittest discover -s tools -p "test_*.py"
 
