@@ -304,6 +304,7 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_0["connected_seconds"] = connected_seconds(grill::probe_1);
     probeData_0["alarm"] = (grill::alarm_probes & (1 << 0)) != 0;
     probeData_0["eta_seconds"] = grill::probe_1.eta_seconds;
+    probeData_0["eta_rough"] = grill::probe_1.eta_rough;
     probeData_0["stalled"] = grill::probe_1.stalled;
     probeData_0["lid_open"] = grill::probe_1.lid_open;
     probeData_0["type_icon"] = grill::probe_1.type_icon;
@@ -320,6 +321,7 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_1["connected_seconds"] = connected_seconds(grill::probe_2);
     probeData_1["alarm"] = (grill::alarm_probes & (1 << 1)) != 0;
     probeData_1["eta_seconds"] = grill::probe_2.eta_seconds;
+    probeData_1["eta_rough"] = grill::probe_2.eta_rough;
     probeData_1["stalled"] = grill::probe_2.stalled;
     probeData_1["lid_open"] = grill::probe_2.lid_open;
     probeData_1["type_icon"] = grill::probe_2.type_icon;
@@ -336,6 +338,7 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_2["connected_seconds"] = connected_seconds(grill::probe_3);
     probeData_2["alarm"] = (grill::alarm_probes & (1 << 2)) != 0;
     probeData_2["eta_seconds"] = grill::probe_3.eta_seconds;
+    probeData_2["eta_rough"] = grill::probe_3.eta_rough;
     probeData_2["stalled"] = grill::probe_3.stalled;
     probeData_2["lid_open"] = grill::probe_3.lid_open;
     probeData_2["type_icon"] = grill::probe_3.type_icon;
@@ -352,6 +355,7 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_3["connected_seconds"] = connected_seconds(grill::probe_4);
     probeData_3["alarm"] = (grill::alarm_probes & (1 << 3)) != 0;
     probeData_3["eta_seconds"] = grill::probe_4.eta_seconds;
+    probeData_3["eta_rough"] = grill::probe_4.eta_rough;
     probeData_3["stalled"] = grill::probe_4.stalled;
     probeData_3["lid_open"] = grill::probe_4.lid_open;
     probeData_3["type_icon"] = grill::probe_4.type_icon;
@@ -368,6 +372,7 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_4["connected_seconds"] = connected_seconds(grill::probe_5);
     probeData_4["alarm"] = (grill::alarm_probes & (1 << 4)) != 0;
     probeData_4["eta_seconds"] = grill::probe_5.eta_seconds;
+    probeData_4["eta_rough"] = grill::probe_5.eta_rough;
     probeData_4["stalled"] = grill::probe_5.stalled;
     probeData_4["lid_open"] = grill::probe_5.lid_open;
     probeData_4["type_icon"] = grill::probe_5.type_icon;
@@ -384,6 +389,7 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_5["connected_seconds"] = connected_seconds(grill::probe_6);
     probeData_5["alarm"] = (grill::alarm_probes & (1 << 5)) != 0;
     probeData_5["eta_seconds"] = grill::probe_6.eta_seconds;
+    probeData_5["eta_rough"] = grill::probe_6.eta_rough;
     probeData_5["stalled"] = grill::probe_6.stalled;
     probeData_5["lid_open"] = grill::probe_6.lid_open;
     probeData_5["type_icon"] = grill::probe_6.type_icon;
@@ -400,6 +406,7 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_6["connected_seconds"] = connected_seconds(grill::probe_7);
     probeData_6["alarm"] = (grill::alarm_probes & (1 << 6)) != 0;
     probeData_6["eta_seconds"] = grill::probe_7.eta_seconds;
+    probeData_6["eta_rough"] = grill::probe_7.eta_rough;
     probeData_6["stalled"] = grill::probe_7.stalled;
     probeData_6["lid_open"] = grill::probe_7.lid_open;
     probeData_6["type_icon"] = grill::probe_7.type_icon;
@@ -416,6 +423,7 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_7["connected_seconds"] = connected_seconds(grill::probe_8);
     probeData_7["alarm"] = (grill::alarm_probes & (1 << 7)) != 0;
     probeData_7["eta_seconds"] = grill::probe_8.eta_seconds;
+    probeData_7["eta_rough"] = grill::probe_8.eta_rough;
     probeData_7["stalled"] = grill::probe_8.stalled;
     probeData_7["lid_open"] = grill::probe_8.lid_open;
     probeData_7["type_icon"] = grill::probe_8.type_icon;
@@ -664,6 +672,7 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_0["reference_beta"] = grill::probe_1.reference_beta;
     doc_0["offset_celcius"] = grill::probe_1.offset_celcius;
     doc_0["eta_seconds"] = grill::probe_1.eta_seconds;
+    doc_0["eta_rough"] = grill::probe_1.eta_rough;
     doc_0["stalled"] = grill::probe_1.stalled;
     doc_0["lid_open"] = grill::probe_1.lid_open;
     doc_0["type_icon"] = grill::probe_1.type_icon;
@@ -683,6 +692,7 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_1["reference_beta"] = grill::probe_2.reference_beta;
     doc_1["offset_celcius"] = grill::probe_2.offset_celcius;
     doc_1["eta_seconds"] = grill::probe_2.eta_seconds;
+    doc_1["eta_rough"] = grill::probe_2.eta_rough;
     doc_1["stalled"] = grill::probe_2.stalled;
     doc_1["lid_open"] = grill::probe_2.lid_open;
     doc_1["type_icon"] = grill::probe_2.type_icon;
@@ -702,6 +712,7 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_2["reference_beta"] = grill::probe_3.reference_beta;
     doc_2["offset_celcius"] = grill::probe_3.offset_celcius;
     doc_2["eta_seconds"] = grill::probe_3.eta_seconds;
+    doc_2["eta_rough"] = grill::probe_3.eta_rough;
     doc_2["stalled"] = grill::probe_3.stalled;
     doc_2["lid_open"] = grill::probe_3.lid_open;
     doc_2["type_icon"] = grill::probe_3.type_icon;
@@ -721,6 +732,7 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_3["reference_beta"] = grill::probe_4.reference_beta;
     doc_3["offset_celcius"] = grill::probe_4.offset_celcius;
     doc_3["eta_seconds"] = grill::probe_4.eta_seconds;
+    doc_3["eta_rough"] = grill::probe_4.eta_rough;
     doc_3["stalled"] = grill::probe_4.stalled;
     doc_3["lid_open"] = grill::probe_4.lid_open;
     doc_3["type_icon"] = grill::probe_4.type_icon;
@@ -740,6 +752,7 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_4["reference_beta"] = grill::probe_5.reference_beta;
     doc_4["offset_celcius"] = grill::probe_5.offset_celcius;
     doc_4["eta_seconds"] = grill::probe_5.eta_seconds;
+    doc_4["eta_rough"] = grill::probe_5.eta_rough;
     doc_4["stalled"] = grill::probe_5.stalled;
     doc_4["lid_open"] = grill::probe_5.lid_open;
     doc_4["type_icon"] = grill::probe_5.type_icon;
@@ -759,6 +772,7 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_5["reference_beta"] = grill::probe_6.reference_beta;
     doc_5["offset_celcius"] = grill::probe_6.offset_celcius;
     doc_5["eta_seconds"] = grill::probe_6.eta_seconds;
+    doc_5["eta_rough"] = grill::probe_6.eta_rough;
     doc_5["stalled"] = grill::probe_6.stalled;
     doc_5["lid_open"] = grill::probe_6.lid_open;
     doc_5["type_icon"] = grill::probe_6.type_icon;
@@ -778,6 +792,7 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_6["reference_beta"] = grill::probe_7.reference_beta;
     doc_6["offset_celcius"] = grill::probe_7.offset_celcius;
     doc_6["eta_seconds"] = grill::probe_7.eta_seconds;
+    doc_6["eta_rough"] = grill::probe_7.eta_rough;
     doc_6["stalled"] = grill::probe_7.stalled;
     doc_6["lid_open"] = grill::probe_7.lid_open;
     doc_6["type_icon"] = grill::probe_7.type_icon;
@@ -797,6 +812,7 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_7["reference_beta"] = grill::probe_8.reference_beta;
     doc_7["offset_celcius"] = grill::probe_8.offset_celcius;
     doc_7["eta_seconds"] = grill::probe_8.eta_seconds;
+    doc_7["eta_rough"] = grill::probe_8.eta_rough;
     doc_7["stalled"] = grill::probe_8.stalled;
     doc_7["lid_open"] = grill::probe_8.lid_open;
     doc_7["type_icon"] = grill::probe_8.type_icon;
@@ -849,6 +865,7 @@ jsonResult JsonUtilities::clear_json_history(char* jsondata){
     grill::resume_save_requested = true;    // or the cleared graph comes back after a restart
     resume::cleared_graphs |= 1 << (probe_id - 1);     // or it comes back with a saved cook that waits for the clock
     probe->eta_seconds = history::ETA_UNKNOWN;
+    probe->eta_rough = false;
     probe->stalled = false;
     return {true, ""};
 }

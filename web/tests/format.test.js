@@ -95,6 +95,16 @@ test("eta formats the time to target and hides unknown", () => {
   assert.equal(Format.eta(3599), "ready in ~1h 0m");
 });
 
+test("a rough eta is a range, or a time on 5 minutes when it is under an hour", () => {
+  assert.equal(Format.eta(10800, true), "ready in 2.5–4.5 h");
+  assert.equal(Format.eta(3600, true), "ready in 1–1.5 h");
+  assert.equal(Format.eta(1500, true), "ready in ~25m");
+  assert.equal(Format.eta(3540, true), "ready in ~1h 0m");
+  assert.equal(Format.eta(60, true), "ready in ~5m");
+  assert.equal(Format.eta(-1, true), "");
+  assert.equal(Format.eta(4800, false), "ready in ~1h 20m");
+});
+
 test("changed fields", () => {
   assert.deepEqual(Format.changedFields({ a: 1, b: "x" }, { a: 1, b: "y", c: true }), { b: "y", c: true });
   assert.deepEqual(Format.changedFields({ a: 1 }, { a: 1 }), {});
@@ -151,8 +161,10 @@ test("alarmMessage says which probe and why", () => {
   assert.deepEqual(Format.alarmMessage(p(60, 0, 0, ""), "celcius"), { title: "Probe 2", detail: "60.0°C" });
 });
 
-test("progressNote shows the stall instead of the time to target", () => {
+test("progressNote shows the stall with the time to target", () => {
   assert.equal(Format.progressNote({ stalled: true, eta_seconds: -1 }), "In the stall");
+  assert.equal(Format.progressNote({ stalled: true, eta_seconds: 10800, eta_rough: true }), "In the stall · ready in 2.5–4.5 h");
+  assert.equal(Format.progressNote({ stalled: false, eta_seconds: 10800, eta_rough: true }), "ready in 2.5–4.5 h");
   assert.equal(Format.progressNote({ stalled: false, eta_seconds: -1 }), "");
   assert.equal(Format.progressNote({ stalled: false, eta_seconds: 4800 }), Format.eta(4800));
 });

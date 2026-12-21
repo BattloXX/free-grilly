@@ -7,6 +7,8 @@
 - On home WiFi without internet, the grill takes the app's time after 2 minutes, so saved timers can still carry on
 - When the time arrives late, the hours the grill has been on no longer count as time it was off, which could drop a running cook as too old
 - Waking the screen no longer sends a command in the middle of a screen update, which could garble the picture or leave the screen off. A button press during an update shows its page right after it
+- Better time to target: it compares the cook with how a typical roast or low and slow cook goes, instead of only looking at the last 10 minutes. It also has an estimate in the stall, and doesn't need a pit probe. Early estimates are marked as rough (`eta_rough` in the API and over MQTT)
+- Install this update between cooks: a cook that was saved by an older version can't be carried on
 
 ### App
 - The app sends its time again every 30 seconds while the grill doesn't know it, instead of only once

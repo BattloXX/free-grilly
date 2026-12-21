@@ -155,10 +155,11 @@ const Format = (() => {
     return nowMs < untilMs;
   }
 
-  // What goes where the time to target is shown: "In the stall", "ready in ~1h 20m" or ""
+  // What goes where the time to target is shown: "ready in ~1h 20m", "In the stall · ready in ..." or ""
   function progressNote(probe) {
-    if (probe.stalled) return "In the stall";
-    return eta(probe.eta_seconds);
+    const ready = eta(probe.eta_seconds, probe.eta_rough);
+    if (probe.stalled) return "In the stall" + (ready ? " · " + ready : "");
+    return ready;
   }
 
   // What the alarm dialog says about one alarming probe: { title, detail }
@@ -237,8 +238,14 @@ const Format = (() => {
   }
 
   // Time until the target from the grill's eta_seconds. "" when the grill doesn't know (-1).
-  function eta(seconds) {
+  // A rough one is a range in half hours, or to 5 minutes when it is under an hour.
+  function eta(seconds, rough) {
     if (!(seconds >= 0)) return "";
+    if (rough && seconds >= 3600) {
+      const halfHours = (factor) => Math.round(seconds * factor / 1800) / 2;
+      return "ready in " + halfHours(0.75) + "–" + halfHours(1.5) + " h";
+    }
+    if (rough) seconds = Math.max(1, Math.round(seconds / 300)) * 300;
     if (seconds < 60) return "ready in <1m";
     const minutes = Math.round(seconds / 60);
     const hours = Math.floor(minutes / 60);

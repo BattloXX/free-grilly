@@ -209,30 +209,164 @@ void test_eta_ignores_gaps(){
     TEST_ASSERT_NOT_EQUAL(ETA_UNKNOWN, h.eta_seconds(50.0f));
 }
 
-void test_eta_for_probe_unknown_when_not_connected(){
-    feed(60, 20.0f, 1.0f / 6.0f);
-    TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, eta_for_probe(h, false, 50.0f, 0.0f, false));
+// A cook: one sample at `start`, then an even climb from start + 2 to `end`, the last sample `seconds`
+// after the first. The step of 2 degrees makes the first sample the start of the cook.
+static void cook(float start, float end, int seconds){
+    int climb = seconds / (int)FINE_INTERVAL_S;
+    feed(1, start, 0);
+    feed(climb, start + 2, (end - start - 2) / (climb - 1));
 }
 
-void test_eta_for_probe_unknown_in_range_mode(){
-    feed(60, 20.0f, 1.0f / 6.0f);
-    TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, eta_for_probe(h, true, 50.0f, 10.0f, false));
+void test_estimate_slow_curve(){
+    cook(5, 57.8f, 21600);
+    Estimate e = h.estimate(93.0f);
+    TEST_ASSERT_INT_WITHIN(1000, 61477, e.seconds);
+    TEST_ASSERT_TRUE(e.rough);
 }
 
-void test_eta_for_probe_unknown_when_target_is_zero(){
-    feed(60, 20.0f, 1.0f / 6.0f);
-    TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, eta_for_probe(h, true, 0.0f, 0.0f, false));
+void test_estimate_roast_curve(){
+    cook(5, 44, 3600);
+    Estimate e = h.estimate(70.0f);
+    TEST_ASSERT_INT_WITHIN(100, 3030, e.seconds);
+    TEST_ASSERT_TRUE(e.rough);
 }
 
-void test_eta_for_probe_converts_fahrenheit_target(){
-    feed(60, 20.0f, 1.0f / 6.0f);                      // rising 1 degree C per minute
-    int32_t eta = eta_for_probe(h, true, 122.0f, 0.0f, true);   // 122 F = 50 C
-    TEST_ASSERT_INT_WITHIN(30, 1212, eta);
+void test_estimate_blends_in_the_line(){
+    cook(5, 57, 7200);
+    Estimate e = h.estimate(70.0f);
+    TEST_ASSERT_INT_WITHIN(100, 2180, e.seconds);
+    TEST_ASSERT_FALSE(e.rough);
 }
 
-void test_eta_for_probe_celcius_matches_eta_seconds(){
-    feed(60, 20.0f, 1.0f / 6.0f);
-    TEST_ASSERT_EQUAL_INT32(h.eta_seconds(50.0f), eta_for_probe(h, true, 50.0f, 0.0f, false));
+// 80 % of the way is precise for a roast, but a long cook can still be in the stall there
+void test_estimate_stays_rough_longer_on_the_slow_curve(){
+    cook(5, 75.4f, 21600);
+    TEST_ASSERT_TRUE(h.estimate(93.0f).rough);
+    h.clear();
+    cook(5, 81.0f, 21600);
+    TEST_ASSERT_FALSE(h.estimate(93.0f).rough);
+}
+
+void test_estimate_in_the_stall(){
+    cook(5, 65, 14400);
+    feed(180, 65, 0);
+    TEST_ASSERT_TRUE(h.stalled(93.0f));
+    Estimate e = h.estimate(93.0f);
+    TEST_ASSERT_INT_WITHIN(500, 27200, e.seconds);
+    TEST_ASSERT_TRUE(e.rough);
+}
+
+void test_estimate_ignores_waiting(){
+    feed(360, 5, 0);
+    cook(5, 44, 3600);
+    TEST_ASSERT_INT_WITHIN(100, 3030, h.estimate(70.0f).seconds);
+}
+
+void test_estimate_counts_time_off(){
+    feed(1, 5, 0); feed(180, 7, 0.1f); feed(180, 25, 0.05f); feed(120, 34, 0.05f);
+    int32_t without_gap = h.estimate(70.0f).seconds;
+    h.clear();
+    feed(1, 5, 0); feed(180, 7, 0.1f);
+    t += 1800 - FINE_INTERVAL_S;
+    h.add_gap(t, 1800);
+    t += FINE_INTERVAL_S;
+    feed(120, 34, 0.05f);
+    TEST_ASSERT_NOT_EQUAL(ETA_UNKNOWN, without_gap);
+    TEST_ASSERT_INT_WITHIN(200, without_gap, h.estimate(70.0f).seconds);
+}
+
+void test_estimate_unknown_below_ten_percent(){
+    cook(5, 10, 1200);
+    Estimate e = h.estimate(70.0f);
+    TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, e.seconds);
+    TEST_ASSERT_FALSE(e.rough);
+}
+
+void test_estimate_warm_start_is_the_line(){
+    feed(60, 40, 0.1f);
+    Estimate e = h.estimate(70.0f);
+    TEST_ASSERT_NOT_EQUAL(ETA_UNKNOWN, e.seconds);
+    TEST_ASSERT_EQUAL_INT32(h.eta_seconds(70.0f), e.seconds);
+    TEST_ASSERT_TRUE(e.rough);
+}
+
+// First the air at 20 degrees, then meat that is half done: not a very fast cook
+void test_estimate_probe_put_in_late(){
+    feed(12, 20, 0);
+    feed(90, 50, 0.05f);
+    Estimate e = h.estimate(70.0f);
+    TEST_ASSERT_NOT_EQUAL(ETA_UNKNOWN, e.seconds);
+    TEST_ASSERT_EQUAL_INT32(h.eta_seconds(70.0f), e.seconds);
+    TEST_ASSERT_TRUE(e.rough);
+}
+
+void test_estimate_second_piece_of_meat(){
+    cook(5, 60, 7200);
+    cook(5, 44, 3600);
+    TEST_ASSERT_INT_WITHIN(250, 3030, h.estimate(70.0f).seconds);
+}
+
+void test_estimate_follows_a_new_target(){
+    cook(5, 44, 3600);
+    TEST_ASSERT_GREATER_THAN_INT32(h.estimate(70.0f).seconds, h.estimate(93.0f).seconds);
+}
+
+void test_estimate_unknown_at_target(){
+    cook(5, 70, 7200);
+    TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, h.estimate(70.0f).seconds);
+}
+
+void test_estimate_unknown_without_readings(){
+    TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, h.estimate(70.0f).seconds);
+}
+
+void test_estimate_unknown_beyond_24_hours(){
+    cook(5, 20, 12 * 3600);
+    TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, h.estimate(93.0f).seconds);
+}
+
+void test_estimate_starts_over_after_a_clear(){
+    cook(5, 44, 3600);
+    h.clear();
+    cook(6, 44, 3600);
+    int32_t after_clear = h.estimate(70.0f).seconds;
+    h = ProbeHistory();
+    cook(6, 44, 3600);
+    TEST_ASSERT_EQUAL_INT32(h.estimate(70.0f).seconds, after_clear);
+}
+
+// 190 F is 87.8 C, the usual lowest target for pulled meat
+void test_estimate_190_fahrenheit_is_slow(){
+    cook(5, 50, 10800);
+    int32_t slow  = estimate_for_probe(h, true, 190.0f, 0.0f, true).seconds;
+    int32_t roast = estimate_for_probe(h, true, 188.0f, 0.0f, true).seconds;
+    TEST_ASSERT_NOT_EQUAL(ETA_UNKNOWN, roast);
+    TEST_ASSERT_GREATER_THAN_INT32(roast + 3600, slow);
+}
+
+void test_estimate_for_probe_only_in_target_mode(){
+    cook(5, 44, 3600);
+    TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, estimate_for_probe(h, false, 70.0f, 0.0f, false).seconds);   // unplugged
+    TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, estimate_for_probe(h, true, 70.0f, 10.0f, false).seconds);   // range
+    TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, estimate_for_probe(h, true, 0.0f, 0.0f, false).seconds);     // off
+    TEST_ASSERT_EQUAL_INT32(h.estimate(70.0f).seconds, estimate_for_probe(h, true, 70.0f, 0.0f, false).seconds);
+    TEST_ASSERT_INT_WITHIN(30, h.estimate(70.0f).seconds, estimate_for_probe(h, true, 158.0f, 0.0f, true).seconds);
+}
+
+static const char* text(int32_t seconds, bool rough){
+    static char out[16];
+    eta_text(out, sizeof(out), seconds, rough);
+    return out;
+}
+
+void test_eta_text(){
+    TEST_ASSERT_EQUAL_STRING("in 1:20", text(4800, false));
+    TEST_ASSERT_EQUAL_STRING("in 1:21", text(4801, false));      // rounded up to whole minutes
+    TEST_ASSERT_EQUAL_STRING("in ~3h",  text(10800, true));
+    TEST_ASSERT_EQUAL_STRING("in ~25m", text(1500, true));
+    TEST_ASSERT_EQUAL_STRING("in ~5m",  text(60, true));
+    TEST_ASSERT_EQUAL_STRING("in ~1h",  text(3540, true));       // not ~60m
+    TEST_ASSERT_EQUAL_STRING("in ~24h", text(86400, true));
 }
 
 void test_stall_flat_in_the_band_with_the_target_above(){
@@ -360,11 +494,25 @@ int main(int argc, char** argv){
     RUN_TEST(test_eta_unknown_when_recovery_too_short);
     RUN_TEST(test_eta_small_dip_does_not_restart_the_fit);
     RUN_TEST(test_eta_ignores_gaps);
-    RUN_TEST(test_eta_for_probe_unknown_when_not_connected);
-    RUN_TEST(test_eta_for_probe_unknown_in_range_mode);
-    RUN_TEST(test_eta_for_probe_unknown_when_target_is_zero);
-    RUN_TEST(test_eta_for_probe_converts_fahrenheit_target);
-    RUN_TEST(test_eta_for_probe_celcius_matches_eta_seconds);
+    RUN_TEST(test_estimate_slow_curve);
+    RUN_TEST(test_estimate_roast_curve);
+    RUN_TEST(test_estimate_blends_in_the_line);
+    RUN_TEST(test_estimate_stays_rough_longer_on_the_slow_curve);
+    RUN_TEST(test_estimate_in_the_stall);
+    RUN_TEST(test_estimate_ignores_waiting);
+    RUN_TEST(test_estimate_counts_time_off);
+    RUN_TEST(test_estimate_unknown_below_ten_percent);
+    RUN_TEST(test_estimate_warm_start_is_the_line);
+    RUN_TEST(test_estimate_probe_put_in_late);
+    RUN_TEST(test_estimate_second_piece_of_meat);
+    RUN_TEST(test_estimate_follows_a_new_target);
+    RUN_TEST(test_estimate_unknown_at_target);
+    RUN_TEST(test_estimate_unknown_without_readings);
+    RUN_TEST(test_estimate_unknown_beyond_24_hours);
+    RUN_TEST(test_estimate_starts_over_after_a_clear);
+    RUN_TEST(test_estimate_190_fahrenheit_is_slow);
+    RUN_TEST(test_estimate_for_probe_only_in_target_mode);
+    RUN_TEST(test_eta_text);
     RUN_TEST(test_stall_flat_in_the_band_with_the_target_above);
     RUN_TEST(test_stall_needs_20_minutes);
     RUN_TEST(test_stall_not_while_climbing);

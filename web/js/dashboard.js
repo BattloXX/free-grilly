@@ -41,9 +41,9 @@
   function drawGraph(card, probe, unit) {
     const mode = Format.alarmMode(probe);
     // The time to target counts down every second; a minute is plenty for where the forecast ends
-    const eta = mode === "target" && !probe.stalled && probe.eta_seconds > 0 ? probe.eta_seconds : -1;
+    const eta = mode === "target" && probe.eta_seconds > 0 ? probe.eta_seconds : -1;
     const key = [Trend.version(probe.probe_id), unit, mode, probe.target_temperature, probe.minimum_temperature,
-                 eta > 0 ? Math.round(eta / 60) : -1].join("|");
+                 eta > 0 ? Math.round(eta / 60) : -1, probe.eta_rough].join("|");
     if (card.dataset.graphKey === key) return;
     card.dataset.graphKey = key;
     const result = Graph.layout(Trend.points(probe.probe_id, unit), {
@@ -94,7 +94,7 @@
     ready.hidden = !result.forecast;
     labels.classList.toggle("has-forecast", !!result.forecast);
     if (result.forecast) {
-      ready.textContent = Format.readyAt(eta);   // the card says "ready in …" right below
+      ready.textContent = (probe.eta_rough ? "~" : "") + Format.readyAt(eta);   // the card says "ready in …" right below
       nowLabel.style.left = pct(result.nowX, GRAPH_WIDTH);
     } else {
       nowLabel.style.left = "";

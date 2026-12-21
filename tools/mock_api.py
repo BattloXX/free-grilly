@@ -292,8 +292,6 @@ STALLED = set()
 
 def eta_seconds(probe):
     """The mock's curve rises 0.1 degree per minute; only target mode below the target has an eta."""
-    if probe["probe_id"] in STALLED:
-        return -1
     if not probe["connected"] or probe["target_temperature"] <= 0 or probe["minimum_temperature"] > 0:
         return -1
     remaining = probe["target_temperature"] - temperature(probe)
@@ -301,6 +299,14 @@ def eta_seconds(probe):
         return -1
     eta = int(remaining / 0.1 * 60)
     return -1 if eta > 86400 else eta
+
+
+def eta_rough(probe):
+    """Like the firmware for a cook that started at 5 degrees: rough until 70 % of the way, 85 % for low and slow."""
+    if eta_seconds(probe) < 0:
+        return False
+    target = probe["target_temperature"]
+    return (temperature(probe) - 5) / (target - 5) < (0.85 if target >= 87.5 else 0.70)
 
 
 # The grill's clock (NTP or the app's), and how long it was off when it carried on a cook
@@ -328,7 +334,7 @@ def grill():
              "minimum_temperature": p["minimum_temperature"], "target_temperature": p["target_temperature"],
              "connected": p["connected"],
              "connected_seconds": int(time.time() - CONNECTED_AT[p["probe_id"]]) if p["connected"] else 0,
-             "alarm": p["probe_id"] == ALARM_PROBE_ID, "eta_seconds": eta_seconds(p),
+             "alarm": p["probe_id"] == ALARM_PROBE_ID, "eta_seconds": eta_seconds(p), "eta_rough": eta_rough(p),
              "stalled": p["probe_id"] in STALLED, "lid_open": False, "type_icon": p["type_icon"],
              "rest_minutes": p["rest_minutes"], "next_step": next_step(p), "step_alert": -1, "step_alert_action": ""}
             for p in PROBES
@@ -372,7 +378,7 @@ def next_step(p):
 
 
 def probes():
-    return [dict(p, temperature=temperature(p), eta_seconds=eta_seconds(p), stalled=p["probe_id"] in STALLED, lid_open=False,
+    return [dict(p, temperature=temperature(p), eta_seconds=eta_seconds(p), eta_rough=eta_rough(p), stalled=p["probe_id"] in STALLED, lid_open=False,
                  steps=step_list(p), step_alert=-1)
             for p in PROBES]
 

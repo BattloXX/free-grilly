@@ -80,6 +80,19 @@ void test_check_pieces(){
     TEST_ASSERT_FALSE(check(header, snapshot, checksum(header, snapshot)));
 }
 
+// The start of the cook is saved too, or the estimate would be gone after a restart
+void test_round_trip_keeps_the_estimate(){
+    fill(snapshot);
+    history::ProbeHistory& saved = snapshot.probes[0].history;
+    saved.clear();
+    for(int i = 0; i <= 360; i++){ saved.add(1000 + i * 10, true, i == 0 ? 5.0f : 7.0f + i * 0.1f); }
+    int32_t before = saved.estimate(70.0f).seconds;
+    TEST_ASSERT_NOT_EQUAL(history::ETA_UNKNOWN, before);
+    size_t size = encode(snapshot, buffer, sizeof(buffer));
+    TEST_ASSERT_TRUE(decode(buffer, size, decoded));
+    TEST_ASSERT_EQUAL_INT32(before, decoded.probes[0].history.estimate(70.0f).seconds);
+}
+
 void test_round_trip_with_timers(){
     fill(snapshot);
     size_t size = encode(snapshot, buffer, sizeof(buffer));
@@ -94,7 +107,7 @@ static void reseal(size_t size);
 
 // A grill updated from the first version finds a snapshot without timers: it is ignored
 void test_older_version_is_ignored(){
-    TEST_ASSERT_EQUAL(3, VERSION);
+    TEST_ASSERT_EQUAL(4, VERSION);
     fill(snapshot);
     size_t size = encode(snapshot, buffer, sizeof(buffer));
     uint16_t version = VERSION - 1;
@@ -254,6 +267,7 @@ int main(int argc, char** argv){
     RUN_TEST(test_flags_apply_only_to_same_target);
     RUN_TEST(test_steps_done_for);
     RUN_TEST(test_round_trip_with_timers);
+    RUN_TEST(test_round_trip_keeps_the_estimate);
     RUN_TEST(test_older_version_is_ignored);
     RUN_TEST(test_clear_graphs);
     RUN_TEST(test_plausible_epoch);
