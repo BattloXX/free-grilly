@@ -306,6 +306,128 @@ void test_estimate_second_piece_of_meat(){
     TEST_ASSERT_INT_WITHIN(250, 3030, h.estimate(70.0f).seconds);
 }
 
+// The straight line may not run through the jump either: that said "in ~5m" for 9 minutes
+void test_estimate_never_minutes_after_the_probe_goes_in_late(){
+    feed(60, 20, 0);
+    for(int i = 0; i < 90; i++){
+        h.add(t, true, 50 + 0.05f * i);                          // 0.3 a minute, about 1 hour to go
+        t += FINE_INTERVAL_S;
+        int32_t eta = h.estimate(70.0f).seconds;
+        if(eta != ETA_UNKNOWN){ TEST_ASSERT_GREATER_THAN_INT32(1800, eta); }
+    }
+    TEST_ASSERT_NOT_EQUAL(ETA_UNKNOWN, h.estimate(70.0f).seconds);
+}
+
+// A sensor takes a while to get to the temperature of the food
+void test_estimate_waits_for_a_slow_sensor(){
+    feed(60, 20, 0);
+    for(int i = 0; i < 90; i++){
+        h.add(t, true, 50 + 0.05f * i - 30 * expf(-i / 3.0f));
+        t += FINE_INTERVAL_S;
+        int32_t eta = h.estimate(70.0f).seconds;
+        if(eta != ETA_UNKNOWN){ TEST_ASSERT_GREATER_THAN_INT32(900, eta); }
+    }
+}
+
+void test_estimate_second_piece_after_a_short_unplug(){
+    cook(5, 56, 5400);
+    feed_unplugged(18);
+    cook(12, 44, 3600);
+    int32_t second = h.estimate(70.0f).seconds;
+    h.clear();
+    cook(12, 44, 3600);
+    TEST_ASSERT_INT_WITHIN(200, h.estimate(70.0f).seconds, second);
+}
+
+void test_estimate_from_the_air_into_warm_meat_while_unplugged(){
+    feed(60, 20, 0);
+    feed_unplugged(12);
+    for(int i = 0; i < 60; i++){
+        h.add(t, true, 50 + 0.02f * i);
+        t += FINE_INTERVAL_S;
+        Estimate e = h.estimate(55.0f);
+        if(e.seconds != ETA_UNKNOWN){ TEST_ASSERT_TRUE(e.rough); TEST_ASSERT_GREATER_THAN_INT32(600, e.seconds); }
+    }
+}
+
+void test_estimate_other_meat_after_time_off(){
+    cook(5, 56, 5400);
+    t += 3600;
+    h.add_gap(t, 3600);
+    t += FINE_INTERVAL_S;
+    cook(5, 44, 3600);
+    TEST_ASSERT_INT_WITHIN(250, 3030, h.estimate(70.0f).seconds);
+}
+
+// The food kept cooking while the grill was off: that is no jump
+void test_estimate_carries_on_when_it_rose_during_time_off(){
+    cook(5, 30, 3600);
+    t += 1800;
+    h.add_gap(t, 1800);
+    t += FINE_INTERVAL_S;
+    feed(60, 45, 0.05f);
+    Estimate e = h.estimate(70.0f);
+    TEST_ASSERT_NOT_EQUAL(ETA_UNKNOWN, e.seconds);
+    TEST_ASSERT_NOT_EQUAL(h.eta_seconds(70.0f), e.seconds);      // not only the current rate
+}
+
+// Wrapping: the probe is out for 3 minutes, then back in the same meat
+void test_estimate_survives_a_pulled_probe(){
+    cook(5, 68, 21600);
+    feed(130, 68, 0);
+    int32_t before = h.estimate(95.0f).seconds;
+    TEST_ASSERT_NOT_EQUAL(ETA_UNKNOWN, before);
+    for(int i = 0; i < 18; i++){
+        h.add(t, true, 25);
+        t += FINE_INTERVAL_S;
+        int32_t eta = h.estimate(95.0f).seconds;
+        if(eta != ETA_UNKNOWN){ TEST_ASSERT_GREATER_THAN_INT32(3600, eta); }
+    }
+    for(int i = 0; i < 120; i++){
+        h.add(t, true, 67 - 42 * expf(-i / 2.0f));
+        t += FINE_INTERVAL_S;
+        int32_t eta = h.estimate(95.0f).seconds;
+        if(eta != ETA_UNKNOWN){ TEST_ASSERT_GREATER_THAN_INT32(3600, eta); }
+    }
+    TEST_ASSERT_INT_WITHIN(before / 5, before, h.estimate(95.0f).seconds);
+}
+
+void test_estimate_survives_one_wrong_reading(){
+    cook(5, 68, 21600);
+    feed(60, 68, 0);
+    feed(1, 80, 0);
+    feed(60, 68, 0);
+    TEST_ASSERT_GREATER_THAN_INT32(3600, h.estimate(95.0f).seconds);
+}
+
+// A thin steak passes the temperature the air had within 10 minutes: still its own cook
+void test_estimate_does_not_go_back_to_the_air(){
+    feed(360, 18, 0);
+    cook(5, 40, 1200);
+    int32_t after_air = h.estimate(54.0f).seconds;
+    h.clear();
+    cook(5, 40, 1200);
+    TEST_ASSERT_INT_WITHIN(150, h.estimate(54.0f).seconds, after_air);
+}
+
+// A small step from the air into the meat looks like a fast cook, so the first 10 minutes say nothing
+void test_estimate_waits_ten_minutes(){
+    feed(30, 0, 0);
+    for(int i = 0; i < 54; i++){
+        h.add(t, true, 7 + 0.02f * i);
+        t += FINE_INTERVAL_S;
+        TEST_ASSERT_EQUAL_INT32(ETA_UNKNOWN, h.estimate(55.0f).seconds);
+    }
+}
+
+// How long a stall takes varies a lot, also with a target under 87.5 degrees
+void test_estimate_is_rough_in_the_stall(){
+    cook(5, 68, 21600);
+    feed(130, 68, 0);
+    TEST_ASSERT_TRUE(h.stalled(80.0f));
+    TEST_ASSERT_TRUE(h.estimate(80.0f).rough);
+}
+
 void test_estimate_follows_a_new_target(){
     cook(5, 44, 3600);
     TEST_ASSERT_GREATER_THAN_INT32(h.estimate(70.0f).seconds, h.estimate(93.0f).seconds);
@@ -505,6 +627,17 @@ int main(int argc, char** argv){
     RUN_TEST(test_estimate_warm_start_is_the_line);
     RUN_TEST(test_estimate_probe_put_in_late);
     RUN_TEST(test_estimate_second_piece_of_meat);
+    RUN_TEST(test_estimate_never_minutes_after_the_probe_goes_in_late);
+    RUN_TEST(test_estimate_waits_for_a_slow_sensor);
+    RUN_TEST(test_estimate_second_piece_after_a_short_unplug);
+    RUN_TEST(test_estimate_from_the_air_into_warm_meat_while_unplugged);
+    RUN_TEST(test_estimate_other_meat_after_time_off);
+    RUN_TEST(test_estimate_carries_on_when_it_rose_during_time_off);
+    RUN_TEST(test_estimate_survives_a_pulled_probe);
+    RUN_TEST(test_estimate_survives_one_wrong_reading);
+    RUN_TEST(test_estimate_does_not_go_back_to_the_air);
+    RUN_TEST(test_estimate_waits_ten_minutes);
+    RUN_TEST(test_estimate_is_rough_in_the_stall);
     RUN_TEST(test_estimate_follows_a_new_target);
     RUN_TEST(test_estimate_unknown_at_target);
     RUN_TEST(test_estimate_unknown_without_readings);

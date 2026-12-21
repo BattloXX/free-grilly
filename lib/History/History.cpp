@@ -14,8 +14,13 @@ namespace {
     constexpr int     START_JUMP_SAMPLES   = 6;          // the minute before a reading
     constexpr int     START_JUMP           = 80;         // tenths: 8 degrees within that minute is not cooking
     constexpr int     START_SPREAD         = 10;         // tenths: 1 degree
+    constexpr uint32_t GAP_RISE_S          = 3;          // a tenth per 3 s, 2 degrees a minute, can be cooking
+    constexpr uint32_t KEEP_START_S        = 600;        // how long a pulled probe can carry on its cook
+    constexpr int     KEEP_START_WITHIN    = 50;         // tenths: when it is back within 5 degrees
+    constexpr uint32_t JUMP_SETTLE_S       = 60;         // the sensor still creeps to the food's temperature
 
     constexpr float   SHAPE_MIN_PROGRESS   = 0.10f;
+    constexpr uint32_t SHAPE_MIN_ELAPSED_S = 600;        // a small step into the food looks like a fast cook
     constexpr int16_t SHAPE_MAX_START      = 300;        // tenths: 30 degrees
     constexpr float   SLOW_FROM            = 87.5f;      // a target of 190 F (87.8 C) is low and slow
     constexpr float   BLEND_FROM           = 0.60f;      // from here on the current rate counts too
@@ -65,7 +70,10 @@ void ProbeHistory::clear(){
     coarse_count_ = 0; coarse_interval_s_ = COARSE_START_INTERVAL_S; coarse_newest_s_ = 0;
     slot_sum_ = 0; slot_valid_ = 0; slot_samples_ = 0;
     plugged_in_ = false; unplugged_since_s_ = 0;
-    lowest_ = NO_VALUE; start_value_ = NO_VALUE; start_s_ = 0; climbing_ = false;
+    start_.lowest = NO_VALUE; start_.value = NO_VALUE; start_.at_s = 0; start_.climbing = false;
+    kept_.value = NO_VALUE; kept_last_ = NO_VALUE; kept_s_ = 0;
+    last_value_ = NO_VALUE; last_s_ = 0;
+    jump_up_seen_ = false; jump_up_s_ = 0;
 }
 
 void ProbeHistory::add(uint32_t now_s, bool connected, float celcius){
@@ -98,23 +106,56 @@ void ProbeHistory::add_gap(uint32_t now_s, uint32_t seconds){
     }
 }
 
-// Call before the value goes into the fine tier
-void ProbeHistory::track_start(uint32_t now_s, int16_t value){
-    // A jump is not cooking: the probe went from the air into the food, or into another piece of food
+// Whether the reading can't come from cooking on: the probe went from the air into the food, into
+// another piece, or out of it. 1 for a jump up, -1 for one down, 0 for none.
+int ProbeHistory::jump(uint32_t now_s, int16_t value) const {
+    bool recent = false;
     int first = fine_count_ > START_JUMP_SAMPLES ? fine_count_ - START_JUMP_SAMPLES : 0;
     for(int i = first; i < fine_count_; i++){
         int16_t before = fine_at(i);
-        if(before != NO_VALUE && abs(value - before) > START_JUMP){ lowest_ = NO_VALUE; }
+        if(before == NO_VALUE){ continue; }
+        recent = true;
+        if(value - before >  START_JUMP){ return  1; }
+        if(value - before < -START_JUMP){ return -1; }
     }
-    if(lowest_ == NO_VALUE || value < lowest_){
-        lowest_   = value;
-        climbing_ = false;
-    } else if(climbing_ || value - lowest_ > START_SPREAD){
-        climbing_ = true;
+    if(recent || last_value_ == NO_VALUE){ return 0; }
+
+    // After a gap (unplugged, or the grill was off) the food may have cooked on
+    int32_t rise = value - last_value_;
+    if(rise < -START_JUMP){ return -1; }
+    return rise > START_JUMP + (int32_t)((now_s - last_s_) / GAP_RISE_S) ? 1 : 0;
+}
+
+// Call before the value goes into the fine tier
+void ProbeHistory::track_start(uint32_t now_s, int16_t value){
+    if(kept_.value != NO_VALUE && now_s - kept_s_ > KEEP_START_S){ kept_.value = NO_VALUE; }
+    int direction = jump(now_s, value);
+    if(direction != 0){
+        // Remember a cook that was under way: the probe may come back, after wrapping for example
+        if(kept_.value == NO_VALUE && start_.climbing && last_value_ - start_.value > START_JUMP){
+            kept_       = start_;
+            kept_last_  = last_value_;
+            kept_s_     = now_s;
+        }
+        start_.lowest = NO_VALUE;
+        if(direction > 0){ jump_up_s_ = now_s; jump_up_seen_ = true; }
+    }
+    last_value_ = value;
+    last_s_     = now_s;
+
+    if(kept_.value != NO_VALUE && abs(value - kept_last_) <= KEEP_START_WITHIN){
+        start_ = kept_;
         return;
     }
-    start_value_ = value;
-    start_s_     = now_s;
+    if(start_.lowest == NO_VALUE || value < start_.lowest){
+        start_.lowest   = value;
+        start_.climbing = false;
+    } else if(start_.climbing || value - start_.lowest > START_SPREAD){
+        start_.climbing = true;
+        return;
+    }
+    start_.value = value;
+    start_.at_s  = now_s;
 }
 
 void ProbeHistory::add_value(uint32_t now_s, int16_t value){
@@ -151,6 +192,14 @@ int16_t ProbeHistory::fine_at(int i) const {
 
 int32_t ProbeHistory::eta_seconds(float target_celcius) const {
     int first = fine_count_ > ETA_WINDOW_SAMPLES ? fine_count_ - ETA_WINDOW_SAMPLES : 0;
+
+    // Not through a jump up: the step from the air into the food is no cooking rate. After a drop
+    // the fit starts at the lowest point, see below.
+    if(jump_up_seen_ && fine_count_ > 0){
+        uint32_t since = fine_newest_s_ - jump_up_s_;
+        int usable = since > JUMP_SETTLE_S ? (int)((since - JUMP_SETTLE_S) / FINE_INTERVAL_S) : 0;
+        if(fine_count_ - usable > first){ first = fine_count_ - usable; }
+    }
 
     // A pulled probe or an opened lid can put a sharp dip in the window; fitting across it
     // drags the slope negative and hides a real recovery for up to 10 minutes. If the window's
@@ -200,18 +249,20 @@ Estimate ProbeHistory::estimate(float target_celcius) const {
 
     int last = fine_count_ - 1;
     while(last >= 0 && fine_at(last) == NO_VALUE){ last--; }
-    if(last < 0 || start_value_ == NO_VALUE){ return unknown; }
+    if(last < 0 || start_.value == NO_VALUE){ return unknown; }
     float now = fine_at(last) / 10.0f;
     if(now >= target_celcius){ return unknown; }
 
     int32_t line = eta_seconds(target_celcius);
-    if(start_value_ > SHAPE_MAX_START){
+    if(start_.value > SHAPE_MAX_START){
         return line == ETA_UNKNOWN ? unknown : Estimate{line, true};
     }
 
-    float start    = start_value_ / 10.0f;
+    float start    = start_.value / 10.0f;
     float progress = (now - start) / (target_celcius - start);
-    if(progress < SHAPE_MIN_PROGRESS){ return unknown; }
+    uint32_t now_s   = fine_newest_s_ - (uint32_t)(fine_count_ - 1 - last) * FINE_INTERVAL_S;
+    uint32_t elapsed = now_s - start_.at_s;
+    if(progress < SHAPE_MIN_PROGRESS || elapsed < SHAPE_MIN_ELAPSED_S){ return unknown; }
 
     bool slow = target_celcius >= SLOW_FROM;
     const float* shape = slow ? SLOW_SHAPE : ROAST_SHAPE;
@@ -219,14 +270,15 @@ Estimate ProbeHistory::estimate(float target_celcius) const {
     int   step     = position < SHAPE_STEPS - 1 ? (int)position : SHAPE_STEPS - 1;
     float share    = shape[step] + (shape[step + 1] - shape[step]) * (position - step);
 
-    uint32_t now_s = fine_newest_s_ - (uint32_t)(fine_count_ - 1 - last) * FINE_INTERVAL_S;
-    double   eta   = (double)(now_s - start_s_) * (1.0 - share) / share;
+    double eta = elapsed * (1.0 - share) / share;
     if(line != ETA_UNKNOWN && line <= LINE_MAX_RATIO * eta && progress > BLEND_FROM){
         double weight = (progress - BLEND_FROM) / (1.0 - BLEND_FROM);
         eta = eta * (1.0 - weight) + line * weight;
     }
     if(eta > ETA_MAX_S){ return unknown; }
-    return {(int32_t)(eta + 0.5), progress < (slow ? SLOW_ROUGH_UNTIL : ROAST_ROUGH_UNTIL)};
+    // How long a stall takes varies too much for a precise time
+    bool rough = progress < (slow ? SLOW_ROUGH_UNTIL : ROAST_ROUGH_UNTIL) || stalled(target_celcius);
+    return {(int32_t)(eta + 0.5), rough};
 }
 
 bool ProbeHistory::stalled(float target_celcius) const {
