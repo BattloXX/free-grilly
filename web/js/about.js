@@ -21,7 +21,7 @@
     fields.off.textContent = Format.offReasonText(status.last_off_reason);
     fields["sleep-wakes"].textContent = status.sleep_wakes;
     fields["sleep-wakes-ignored"].textContent = status.sleep_wakes_ignored;
-    fields["off-drain"].textContent = Format.offDrain(status.off_drain_ua, status.off_hours);
+    fields["off-drain"].textContent = Format.offDrain(status.off_drain_ua, status.off_hours, status.off_capacity_drop_mah);
     fields["off-wakes-ignored"].textContent = status.off_wakes_ignored;
   }
 

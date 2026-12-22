@@ -699,6 +699,8 @@ void task_probes(void* pvParameters) {
 // * Battery
 // ***********************************
 
+constexpr int OFF_DRAIN_CHARGING_READS = 15;
+
 void task_battery(void* pvParameters) {
     Serial.println("Launching task :: BATTERY");
     delay(5);   //Give FreeRtos a chance to properly schedule the task
@@ -709,6 +711,7 @@ void task_battery(void* pvParameters) {
     power.startup();
 
     bool evaluate_off_drain = esp_reset_reason() == ESP_RST_DEEPSLEEP;
+    int off_drain_reads = 0;
     LowBattery low_battery;
     AutoOff auto_off;
     uint32_t last_button = grill::last_button_ms.load();
@@ -716,8 +719,12 @@ void task_battery(void* pvParameters) {
         if(remote_power_off_requested()){ config::config_helper.save_off_reason("remote"); power.record_off_drain(); announce_offline(); power.shutdown(); }
         bool read_ok = battery.read_battery();
         if (evaluate_off_drain && read_ok && grill::battery_remaining_mah.load() > 0) {
-            power.evaluate_off_drain();
-            evaluate_off_drain = false;
+            // Right after waking the fuel gauge may not have detected the discharge yet, which reads as
+            // charging. Only believe "charging" once it has lasted for several reads (1 per second).
+            if (!grill::battery_charging || ++off_drain_reads >= OFF_DRAIN_CHARGING_READS) {
+                power.evaluate_off_drain();
+                evaluate_off_drain = false;
+            }
         }
 
         // Switch off cleanly before an empty battery causes brownouts and reboot loops

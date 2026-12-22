@@ -41,9 +41,16 @@ const Format = (() => {
     return parts.join(", ");
   }
 
-  function offDrain(drainUa, hours) {
-    if (!isNumber(drainUa) || drainUa < 0 || !isNumber(hours) || hours < 1) {
-      return "unknown (need ≥ 1 h off, not charging)";
+  // The firmware reports -1 when it can't work out a current; the other two values tell why
+  function offDrain(drainUa, hours, dropMah) {
+    if (!isNumber(drainUa) || !isNumber(hours) || hours <= 0) return "not measured yet";
+    if (hours < 1) return "unknown — off for " + hours.toFixed(1) + " h, needs ≥ 1 h";
+    if (drainUa < 0) {
+      const after = " after " + hours.toFixed(1) + " h off";
+      if (isNumber(dropMah) && dropMah < 0) {
+        return "not measurable — gauge reads " + -dropMah + " mAh more" + after + " (charged, or drain too small)";
+      }
+      return "unknown — charging when switched on" + after;
     }
     const current = drainUa >= 1000 ? (drainUa / 1000).toFixed(1) + " mA" : Math.round(drainUa) + " µA";
     const rating = drainUa < 150 ? "good" : drainUa <= 1000 ? "elevated" : "check hardware";

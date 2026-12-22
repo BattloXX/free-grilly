@@ -127,6 +127,7 @@ components:
             Estimated average current while switched off, in microamps. -1 when unknown or invalid
             (less than one hour off, over 400 days, charging now, or capacity increased while off).
             Evaluated on an accepted deep-sleep wake and persisted across restarts and updates.
+            A valid measurement is kept when the next off period is shorter than one hour.
         auto_off_in_seconds:
           type: integer
           description: Seconds until idle shutdown including warning; -1 when disabled.

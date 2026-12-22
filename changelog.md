@@ -1,6 +1,10 @@
 # Changelog (firmware only)
 
 ## Unreleased
+### Fixes
+- Drain while off no longer mistakes the fuel gauge's state right after waking for charging
+- About says why there is no drain reading (off too short, charging, or the gauge reads higher than before) instead of always "need ≥ 1 h off, not charging"
+- Switching off for less than an hour keeps the last valid drain measurement
 
 ## 26.12.20
 ### New
