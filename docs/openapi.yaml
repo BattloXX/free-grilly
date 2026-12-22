@@ -1,11 +1,11 @@
 openapi: '3.1.1'
 info:
   title: Grilly+
-  version: '25.3.27'
+  version: '26.11.22.3'
   description: The local Grilly+ api
 
 externalDocs:
-  url: https://github.com/bardesss/grilly-plus
+  url: https://github.com/BattloXX/free-grilly
   description: Git repository
 
 servers:
@@ -33,7 +33,9 @@ components:
       description: Username "admin" with the configured admin_password. Only checked when an admin password is set.
   responses:
     '400':
-      description: Malformatted body
+      description: >-
+        The body is missing, isn't valid json, or a field is invalid. Nothing was changed: the whole
+        body is checked before anything is applied. The error names the field.
       content:
         application/json:
           schema:
@@ -41,10 +43,22 @@ components:
             properties:
               error:
                 type: string
-                default: "malformatted body"
-                enum:
-                  - malformatted body
+                examples:
                   - empty body
+                  - Could not deserialize json
+                  - Probes should be a json array
+                  - "Probe 2: reference_kohm and reference_beta should be > 0 for a custom probe"
+                  - beep_volume should be a number
+    '415':
+      description: Content-Type was not application/json
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: string
+                example: "Content-Type should be application/json"
   schemas:
     Grill:
       type: object
@@ -80,6 +94,18 @@ components:
           type: integer
           example: 3950
           description: The battery cell voltage in millivolts. 0 when the fuel gauge could not be read.
+        heap_free:
+          type: integer
+          example: 63488
+          description: Free heap in bytes
+        heap_largest:
+          type: integer
+          example: 45056
+          description: The largest free heap block in bytes. A secure connection needs about 17 KB in one block.
+        heap_min_free:
+          type: integer
+          example: 38912
+          description: The lowest free heap since the grill started, in bytes
         last_reset_reason:
           type: string
           example: software
@@ -166,6 +192,16 @@ components:
               type: string
               example: c-1a2b3c4d-0001
               description: Boot-unique cook identifier, incremented when all histories become empty and data returns.
+        clock_known:
+          type: boolean
+          example: true
+          description: True once the grill knows the time, from the internet (NTP) or from POST /time.
+        resumed_off_s:
+          type: integer
+          example: 1380
+          description: >-
+            Whether this start carried on a cook saved before the restart: -1 = it didn't, -2 = it did
+            but how long the grill was off is unknown, otherwise the seconds it was off.
         wifi_connected:
           type: boolean
           example: true
@@ -202,6 +238,19 @@ components:
           type: boolean
           example: false
           description: True while a probe alarm is actively beeping. Mute it with POST /alarm/mute or over MQTT.
+        update_available:
+          type: string
+          example: ""
+          description: Version of a newer GitHub release found by the last update check, empty when there is none. See GET /update/latest.
+        timers:
+          type: array
+          description: The running and finished timers, at most 6. They run on the grill and carry on after a restart.
+          items:
+            $ref: '#/components/schemas/Timer'
+        alarm_timers:
+          type: integer
+          example: 0
+          description: Bitmask of the timers (by their position in `timers`) that caused the sounding alarm, like `alarm` per probe.
         probes:
           type: array
           minItems: 8
@@ -253,9 +302,62 @@ components:
                 type: integer
                 readOnly: true
                 description: >-
-                  Seconds until the target temperature at the current rate. -1 when unknown: not in
-                  target mode, not rising by at least 0.05 °C per minute, less than 3 minutes of
-                  readings, target reached, or more than 24 hours away.
+                  Seconds until the target temperature, from how far the cook is and how long that took,
+                  compared with the course of a typical cook. Near the target the current rate counts
+                  more. -1 when unknown: not in target mode, less than 10 % of the way, the first 10
+                  minutes, target reached, more than 24 hours away, or when the cook started above 30 °C
+                  and the current rate gives no answer (standing still or falling).
+              eta_rough:
+                type: boolean
+                readOnly: true
+                description: >-
+                  True while eta_seconds is a rough estimate, better shown as a range: before 70 % of
+                  the way (85 % for targets from 87.5 °C), in the stall, or when the cook started above
+                  30 °C and only the current rate is known. False when eta_seconds is -1.
+              stalled:
+                type: boolean
+                readOnly: true
+                description: >-
+                  In target mode, true while the probe is in the stall: the last 20 minutes stayed
+                  within 1.5 °C, between 60 and 80 °C, with the target at least 5 °C higher.
+              lid_open:
+                type: boolean
+                readOnly: true
+                description: >-
+                  In range mode, true after a sharp drop (8 °C within a minute, like opening the lid)
+                  until the temperature is back within 2 °C or lid_pause_minutes are over. The "too
+                  low" alarm waits meanwhile.
+              type_icon:
+                $ref: '#/components/schemas/TypeIcon'
+              rest_minutes:
+                type: integer
+                example: 60
+                description: Minutes of the rest timer that starts when a probe in target mode reaches its target, 0 is off.
+              next_step:
+                type:
+                  - object
+                  - "null"
+                readOnly: true
+                description: >-
+                  The first step that isn't done or ignored, null for none or outside target mode. The full
+                  list is in GET /probes (it doesn't fit in this status).
+                properties:
+                  action:
+                    type: string
+                    example: Wrap
+                  temperature:
+                    type: integer
+                    example: 74
+              step_alert:
+                type: integer
+                readOnly: true
+                example: -1
+                description: Index of the step that fired in the last 15 minutes (until a mute or the target or steps change), -1 for none.
+              step_alert_action:
+                type: string
+                readOnly: true
+                example: ""
+                description: The action of that step ("Wrap"), "" for none. The app shows "Wrap now".
             example:
               probe_id: 1
               name: Ambient Probe
@@ -264,7 +366,36 @@ components:
               target_temperature: 23.71832
               connected: true
               eta_seconds: -1
+              eta_rough: false
+              stalled: false
+              lid_open: false
 
+    Timer:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 3
+          description: 1 to 255, to stop it with POST /timers/cancel
+        name:
+          type: string
+          example: Flip the ribs
+          maxLength: 24
+        remaining_s:
+          type: integer
+          example: 754
+          description: Seconds left, 0 once it ran out
+        length_s:
+          type: integer
+          example: 1200
+        done:
+          type: boolean
+          example: false
+          description: It ran out. It stays until the alarm is muted, the button is pressed, it is stopped, or 10 minutes passed.
+        probe:
+          type: integer
+          example: 0
+          description: 0 for a timer of its own, 1-8 for the rest timer of that probe
     Probe:
       type: object
       properties:
@@ -327,10 +458,12 @@ components:
           description: >
             The probe type connected to the grilleye. There are several built-in probe types. If
             you have the spec sheet of your probe you can try and setup a custom probe and provide
-            the values. Not all probes will work so YMMV.
+            the values. Not all probes will work so YMMV. Built-in types are grilleye_iris,
+            ikea_fantast, maverick_et733 and weber_igrill; any other value (for example custom) is a
+            custom probe and needs reference_kohm and reference_beta above 0.
           example: grilleye_iris
           default: grilleye_iris
-          enum:
+          examples:
             - custom
             - grilleye_iris
             - ikea_fantast
@@ -338,30 +471,82 @@ components:
             - weber_igrill
         reference_kohm:
           type:
-            - "number"
+            - "integer"
             - "null"
-          format: float
+          minimum: 0
+          maximum: 100000
           example: 100
           default: 100
           description: The reference resistance value from the spec sheet in kOhm - only used with type CUSTOM
         reference_celcius:
           type:
-            - "number"
+            - "integer"
             - "null"
-          format: float
+          minimum: -100
+          maximum: 500
           example: 25
           default: 25
           description: The reference celcius value from the spec sheet - only used with type CUSTOM
         reference_beta:
           type:
-            - "number"
+            - "integer"
             - "null"
-          format: float
+          minimum: 0
+          maximum: 100000
           examples:
             - 4250
             - null
           default: 4250
           description: The reference beta coefficient value from the spec sheet - only used with type CUSTOM
+        type_icon:
+          $ref: '#/components/schemas/TypeIcon'
+        rest_minutes:
+          type: integer
+          minimum: 0
+          maximum: 180
+          example: 60
+          default: 0
+          description: >-
+            In target mode, a timer "Rest: <name>" this long starts when the probe reaches its target, so you
+            know when to slice. 0 is off. Not used in range mode.
+        steps:
+          type: array
+          maxItems: 3
+          description: >-
+            In target mode, moments before the target: each fires once when the temperature climbs through
+            it (a short beep, a page on the grill's screen) and stays done until the target or the steps
+            change or the probe is plugged in again. Steps already passed at that moment are done without
+            firing. Sending steps replaces them all, [] clears them. Each temperature is checked against the
+            target when saving; a step the target later drops below is kept but ignored, and may be sent
+            back at the same temperature (so it doesn't block changes to the other steps). Sorted by
+            temperature, in the grill's unit (not converted when the unit changes, like the target).
+          items:
+            type: object
+            required: [action, temperature]
+            properties:
+              action:
+                type: string
+                minLength: 1
+                maxLength: 16
+                example: Wrap
+                description: 1 to 16 bytes, no control characters, "|" or ":".
+              temperature:
+                type: integer
+                minimum: 1
+                example: 74
+                description: Whole degrees, below target_temperature.
+              done:
+                type: boolean
+                readOnly: true
+              ignored:
+                type: boolean
+                readOnly: true
+                description: Not below the target, so it never fires.
+        step_alert:
+          type: integer
+          readOnly: true
+          example: -1
+          description: Index of the step that fired in the last 15 minutes, -1 for none.
         offset_celcius:
           type:
             - "number"
@@ -376,9 +561,31 @@ components:
           type: integer
           readOnly: true
           description: >-
-            Seconds until the target temperature at the current rate. -1 when unknown: not in
-            target mode, not rising by at least 0.05 °C per minute, less than 3 minutes of
-            readings, target reached, or more than 24 hours away.
+            Seconds until the target temperature, from how far the cook is and how long that took,
+            compared with the course of a typical cook. Near the target the current rate counts
+            more. -1 when unknown: not in target mode, less than 10 % of the way, the first 10
+            minutes, target reached, more than 24 hours away, or when the cook started above 30 °C
+            and the current rate gives no answer (standing still or falling).
+        eta_rough:
+          type: boolean
+          readOnly: true
+          description: >-
+            True while eta_seconds is a rough estimate, better shown as a range: before 70 % of
+            the way (85 % for targets from 87.5 °C), in the stall, or when the cook started above
+            30 °C and only the current rate is known. False when eta_seconds is -1.
+        stalled:
+          type: boolean
+          readOnly: true
+          description: >-
+            In target mode, true while the probe is in the stall: the last 20 minutes stayed
+            within 1.5 °C, between 60 and 80 °C, with the target at least 5 °C higher.
+        lid_open:
+          type: boolean
+          readOnly: true
+          description: >-
+            In range mode, true after a sharp drop (8 °C within a minute, like opening the lid)
+            until the temperature is back within 2 °C or lid_pause_minutes are over. The "too
+            low" alarm waits meanwhile.
 
     History:
       type: object
@@ -456,6 +663,126 @@ components:
             - wpapi_psk
             - unknown
 
+    Presets:
+      type: object
+      properties:
+        presets:
+          type: array
+          maxItems: 30
+          items:
+            type: object
+            required: [name, c, f]
+            properties:
+              name:
+                type: string
+                maxLength: 24
+                example: Brisket flat
+                description: Shown in the Food list, and the probe's name when it hasn't got one of its own.
+              group:
+                type: string
+                maxLength: 20
+                example: BBQ
+                description: The Food list group, "My presets" when left out.
+              type:
+                $ref: '#/components/schemas/TypeIcon'
+              c:
+                type: number
+                minimum: 1
+                maximum: 300
+                example: 93
+                description: Target in °C (the maximum for a range).
+              f:
+                type: number
+                minimum: 34
+                maximum: 572
+                example: 200
+                description: Target in °F, its own value so both units get round numbers.
+              min_c:
+                type: number
+                example: 107
+                description: With min_f, makes it a range preset. 1 to c - 0.5; 0 or left out means no range.
+              min_f:
+                type: number
+                example: 225
+                description: With min_c, makes it a range preset. 33 to f - 0.5; 0 or left out means no range.
+              rest:
+                type: integer
+                minimum: 0
+                maximum: 180
+                example: 60
+                description: Minutes of rest after the target, sets the probe's rest_minutes. Left out for 0 and for a range.
+              steps:
+                type: array
+                maxItems: 3
+                description: >-
+                  Moments before the target, set as the probe's steps when the preset is picked. Sorted by c;
+                  left out when empty and dropped for a range.
+                items:
+                  type: object
+                  required: [action, c, f]
+                  properties:
+                    action:
+                      type: string
+                      minLength: 1
+                      maxLength: 16
+                      example: Wrap
+                      description: 1 to 16 bytes, no control characters, "|" or ":".
+                    c:
+                      type: integer
+                      example: 74
+                      description: Whole degrees, 1 to below the preset's c.
+                    f:
+                      type: integer
+                      example: 165
+                      description: Whole degrees, 1 to below the preset's f.
+        hidden:
+          type: array
+          maxItems: 30
+          items:
+            type: string
+            pattern: "^[a-z0-9-]{1,24}$"
+          example: ["brisket", "salmon-glassy"]
+          description: >-
+            Ids of built-in presets that don't show in the Food list: the label in lower case with
+            dashes.
+
+    TypeIcon:
+      type: string
+      enum: ["", beef, lamb, pork, poultry, fish, sausage, vegetables, pit, other]
+      default: ""
+      example: beef
+      description: >-
+        The food type, shown as an icon on the probe's card and on the grill's screen. "" = no icon.
+        Saved per socket, like the name.
+
+    NotifyService:
+      type: object
+      properties:
+        set_up:
+          type: boolean
+          description: >-
+            Telegram has a bot token and a chat ID, ntfy a topic URL, Pushover a user key and an app
+            token, the webhook a URL
+          example: true
+        last:
+          type: object
+          nullable: true
+          description: The last message to this service since the grill started, null when none was sent
+          properties:
+            ok:
+              type: boolean
+              example: false
+            error:
+              type: string
+              description: Why it wasn't sent, "" when it was
+              example: "Telegram: Unauthorized, check the bot token"
+            seconds_ago:
+              type: integer
+              example: 12
+            test:
+              type: boolean
+              description: It was a test message from POST /notify/test
+              example: true
     Settings:
       type: object
       properties:
@@ -463,11 +790,11 @@ components:
           type: string
           example: Grilly+
           description: The chosen grill name
-        unique_id:
+        uuid:
           type: string
           format: uuid
           example: 12abc3de-4567-89f0-a123-456b789012c3
-          description: The unique id in UUIDv4 format
+          description: The unique id in UUIDv4 format (the same value as unique_id in GET /grill)
           readOnly: true
         firmware_version:
           type: string
@@ -494,22 +821,171 @@ components:
           type: boolean
           example: true
           description: Beep when a probe is outside of a temperature range
+        cucaracha_enabled:
+          type: boolean
+          example: false
+          description: Play La Cucaracha instead of plain beeps when a probe reaches its target
         beep_volume:
           type: integer
           example: 5
-          description: The beeper volume from 1-5
+          minimum: 0
+          maximum: 5
+          description: The beeper volume from 0-5
         beep_degrees_before:
           type: integer
           example: 5
+          minimum: 0
+          maximum: 100
           description: Beep when the probe reaches this amount of degrees before the target temperature
+        beep_at_step:
+          type: boolean
+          example: true
+          description: Beep (like the early warning) when a probe reaches one of its steps.
+        lid_pause_minutes:
+          type: integer
+          example: 5
+          description: >-
+            Range mode: after a sharp drop (lid opened) the "too low" alarm waits this many minutes for
+            the temperature to come back. 0 to 30, 0 turns it off. With it on, "too low" also needs to
+            last 30 seconds before it beeps.
+        telegram_token:
+          type: string
+          writeOnly: true
+          example: "123456789:AAE..."
+          description: >-
+            Token of the Telegram bot that sends the notifications (from @BotFather). Write-only, never
+            returned. Leave it out to keep the saved token, send "" to remove it and stop notifications.
+        telegram_token_set:
+          type: boolean
+          readOnly: true
+          example: true
+          description: Whether a Telegram bot token is saved.
+        telegram_chat_id:
+          type: string
+          example: "123456789"
+          description: >-
+            The chat the bot sends to: your user ID, a group ID (starts with -) or @channelname.
+            Notifications are only sent with both a token and a chat ID.
+        ntfy_url:
+          type: string
+          writeOnly: true
+          example: "https://ntfy.sh/my-grill-8f3k2"
+          description: >-
+            ntfy topic URL: http(s)://server/topic, the topic made of letters, digits, - and _ (at most
+            64), without user:password@. http:// is for an ntfy server on the home network. "" switches
+            ntfy off. Write-only: on ntfy.sh anyone who knows the topic can read the messages, so only
+            ntfy_url_set and ntfy_server are returned.
+        ntfy_url_set:
+          type: boolean
+          readOnly: true
+          example: true
+          description: Whether an ntfy topic URL is saved.
+        ntfy_server:
+          type: string
+          readOnly: true
+          example: "https://ntfy.sh"
+          description: The server part of the saved topic URL, "" when none is saved.
+        ntfy_token:
+          type: string
+          writeOnly: true
+          example: "tk_..."
+          description: >-
+            Optional ntfy access token, sent as a Bearer token. Write-only, never returned. Leave it out
+            to keep the saved token, send "" to remove it. The token is tied to the server of ntfy_url:
+            changing the URL to another server (or from https to http) without sending a new token
+            removes the saved one, so it can't be redirected elsewhere.
+        ntfy_token_set:
+          type: boolean
+          readOnly: true
+          example: false
+          description: Whether an ntfy access token is saved.
+        pushover_user:
+          type: string
+          writeOnly: true
+          example: "uQiRzpo4DXghDmr9QzzfQu27cmVRsG"
+          description: Pushover user or group key. Write-only, never returned. "" removes it.
+        pushover_user_set:
+          type: boolean
+          readOnly: true
+          example: true
+          description: Whether a Pushover user key is saved.
+        pushover_token:
+          type: string
+          writeOnly: true
+          example: "azGDORePK8gMaC0QOYAMyEEuzJnyUi"
+          description: Pushover application API token. Write-only, never returned. "" removes it.
+        pushover_token_set:
+          type: boolean
+          readOnly: true
+          example: true
+          description: Whether a Pushover app token is saved.
+        webhook_url:
+          type: string
+          writeOnly: true
+          example: "https://homeassistant.local:8123/api/webhook/grill-8f3k2"
+          description: >-
+            Gets a JSON POST for every notification: http(s)://host/anything without spaces or
+            user:password@, at most 400 characters. Any 2xx answer counts as delivered. "" switches the
+            webhook off. Write-only, because the URL often holds a secret id, so only webhook_url_set and
+            webhook_server are returned. The body is
+            {"event", "grill", "message", "unit", "probe": {"id", "name", "temperature", "target",
+            "minimum"}, "battery", "timer": {"name", "probe"}, "step": {"action", "temperature"}}, with
+            event one of ready, almost_ready, too_hot, too_cold, stall, battery_low, timer_done, step or
+            test; probe is only there for a probe event or a step, battery only for battery_low, timer
+            only for timer_done (its probe is 1-8 for a rest timer, else 0), step only for step (the
+            probe's temperature is then the reading, the step's temperature the step).
+        webhook_url_set:
+          type: boolean
+          readOnly: true
+          example: true
+          description: Whether a webhook URL is saved.
+        webhook_server:
+          type: string
+          readOnly: true
+          example: "https://homeassistant.local:8123"
+          description: The scheme and host of the saved webhook URL, "" when none is saved.
+        notify_ready:
+          type: boolean
+          example: true
+          description: Notify when a probe in target mode reaches its target.
+        notify_almost:
+          type: boolean
+          example: true
+          description: Notify when a probe is beep_degrees_before from its target (off when that is 0).
+        notify_outside:
+          type: boolean
+          example: true
+          description: >-
+            Notify when a probe in range mode goes above the maximum or below the minimum. Below the
+            minimum waits for the lid like the beeper does (lid_pause_minutes).
+        notify_stall:
+          type: boolean
+          example: true
+          description: Notify when a probe goes into the stall (see stalled).
+        notify_step:
+          type: boolean
+          example: true
+          description: Notify when a probe reaches one of its steps, one message per step.
+        notify_battery:
+          type: boolean
+          example: true
+          description: Notify when the battery drops to 20 % and to 10 % while not charging.
+        notify_timer:
+          type: boolean
+          example: true
+          description: Notify when a timer runs out, a rest timer included.
         screen_timeout_minutes:
           type: integer
           example: 0
+          minimum: 0
+          maximum: 10000
           description: How many minutes before the screen turns off automatically. 0 disables the timeout.
         backlight_timeout_minutes:
           type: integer
           default: 2
           example: 2
+          minimum: 0
+          maximum: 10000
           description: How many minutes before the backlight turns off automatically. 0 disables the timeout.
         backlight_brightness:
           type: integer
@@ -554,6 +1030,8 @@ components:
         mqtt_port:
           type: integer
           example: 1883
+          minimum: 1
+          maximum: 65535
         mqtt_topic:
           type: string
           example: "grilly-plus"
@@ -570,6 +1048,12 @@ components:
           readOnly: true
           example: true
           description: Whether a mqtt password is saved.
+        mqtt_ha_discovery:
+          type: boolean
+          example: true
+          description: >-
+            Announce the grill to Home Assistant through MQTT discovery (homeassistant/... topics), so
+            it shows up as a device. Off removes the device again. See docs/mqtt.md.
         wifi_ssid:
           type: string
           example: my-home-wifi
@@ -608,7 +1092,7 @@ components:
           type: string
           writeOnly: true
           example: "********"
-          description: The local wifi password. Write-only, never returned. Leave it out to keep the saved password, send "" to remove it.
+          description: The local wifi password, empty or at least 8 characters. Write-only, never returned. Leave it out to keep the saved password, send "" to remove it.
         local_ap_password_set:
           type: boolean
           readOnly: true
@@ -753,6 +1237,8 @@ paths:
                   $ref: '#/components/schemas/Probe'
         '400':
           $ref: '#/components/responses/400'
+        '415':
+          $ref: '#/components/responses/415'
 
   /settings:
     get:
@@ -804,6 +1290,8 @@ paths:
                   error:
                     type: string
                     example: "The current admin password is needed to change it"
+        '415':
+          $ref: '#/components/responses/415'
 
   /info:
     get:
@@ -844,14 +1332,19 @@ paths:
                     type: array
                     items:
                       type: string
-                      enum: [history, eta, clear_history, alarm_mute, alarm_probes, alarm_probe_mute, calibration_offset, diagnostics, ota_upload, cook_session, power_saving, auto_off, ota_auth]
+                      enum: [history, eta, clear_history, alarm_mute, alarm_probes, alarm_probe_mute, calibration_offset, diagnostics, ota_upload, cook_session, power_saving, auto_off, ota_auth, github_update, admin_reset, timers, steps]
                     description: >
                       history = GET /history; eta = eta_seconds per probe; clear_history = POST /history/clear and
                       MQTT config/clear_history; alarm_mute = POST /alarm/mute and MQTT config/mute; alarm_probes =
                       alarm per probe in /grill; calibration_offset = offset_celcius per probe; diagnostics = reset,
-                      off reason and battery millivolts in /grill; ota_upload = POST /update; cook_session = cook id in
+                      off reason, battery millivolts and heap in /grill; ota_upload = POST /update; cook_session = cook id in
                       /grill; auto_off = idle shutdown with countdown; power_saving = power-saving setting; ota_auth = POST /update requires admin auth (only
-                      present when admin_password is set); alarm_probe_mute = POST /probes/{probe}/alarm/mute.
+                      present when admin_password is set); alarm_probe_mute = POST /probes/{probe}/alarm/mute;
+                      github_update = update_available
+                      in /grill and the /update/latest, /update/check and /update/install endpoints;
+                      admin_reset = POST /admin/reset/start, /admin/reset/cancel and /admin/reset;
+                      timers = timers and alarm_timers in /grill, POST /timers and /timers/cancel;
+                      steps = steps per probe in /probes, next_step and step_alert in /grill.
 
   /probes/{probe}/alarm/mute:
     post:
@@ -902,17 +1395,77 @@ paths:
                 items:
                   $ref: '#/components/schemas/Wifinetwork'
 
+  /timers:
+    post:
+      tags:
+        - grill
+      summary: Start a timer
+      description: >
+        Starts a countdown on the grill. When it runs out the grill beeps like a probe alarm and shows
+        TIME'S UP until it is muted. No admin auth is needed, like setting up probes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [minutes]
+              properties:
+                name:
+                  type: string
+                  maxLength: 24
+                  example: Flip the ribs
+                  description: Empty or left out becomes "Timer"
+                minutes:
+                  type: integer
+                  minimum: 1
+                  maximum: 1440
+                  example: 20
+      responses:
+        '201':
+          description: Started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Timer'
+        '400':
+          description: Bad name or length
+        '409':
+          description: At most 6 timers
+
+  /timers/cancel:
+    post:
+      tags:
+        - grill
+      summary: Stop a timer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id:
+                  type: integer
+                  example: 3
+      responses:
+        '200':
+          description: Stopped
+        '404':
+          description: No timer with that id
+
   /alarm/mute:
     post:
       tags:
         - grill
       summary: Mute a sounding alarm
       description: >
-        Mutes a currently sounding alarm, the same as pressing the grill's button. Harmless, so no
-        admin auth is needed. It can take up to about 2 seconds for `alarm_sounding` to turn false.
+        Mutes a currently sounding alarm, the same as pressing the grill's button, and clears the
+        timers that ran out. Harmless, so no admin auth is needed. It can take up to about 2 seconds for `alarm_sounding` to turn false.
       requestBody:
-        required: true
-        description: Empty body
+        required: false
+        description: Body is ignored
         content:
           application/json:
             schema:
@@ -938,6 +1491,572 @@ paths:
                   error:
                     type: string
                     example: "Content-Type should be application/json"
+
+  /time:
+    post:
+      tags:
+        - grill
+      summary: Give the grill the time
+      description: >
+        Sets the grill's clock, which tells a cook that carries on after a restart how long the grill
+        was off. Only taken while `clock_known` is false, so no admin auth is needed. While the grill
+        isn't on home WiFi the time is trusted like the internet's. On home WiFi it is only taken 2
+        minutes after start-up, and never makes the grill drop a saved cook as too old. The web app
+        sends it every 30 seconds while `clock_known` is false.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - epoch
+              properties:
+                epoch:
+                  type: integer
+                  example: 1795400000
+                  description: Seconds since 1970 (UTC), after November 2023 and before 2038
+      responses:
+        '200':
+          description: The clock is set
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+        '400':
+          description: No valid epoch in the body
+        '409':
+          description: The grill already knows the time, or still waits for the time from the internet
+        '415':
+          description: Content-Type was not application/json
+
+  /presets:
+    get:
+      tags:
+        - settings
+      summary: Your own food presets and the hidden built-in ones
+      description: >
+        Kept on the grill, so every phone and browser shows the same Food list. The built-in presets
+        live in the web app; hidden holds the ids of the ones switched off.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Presets'
+    post:
+      tags:
+        - settings
+      summary: Replace your own presets and/or the hidden list
+      description: >
+        Send presets, hidden or both; each list sent replaces the stored one. Checked as a whole: one
+        bad preset and nothing is stored. Answers with the stored lists, like GET.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Presets'
+      responses:
+        '200':
+          description: Stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Presets'
+        '400':
+          description: A preset or id isn't valid
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "c should be 1 to 300 and f 34 to 572 (preset 2)"
+        '413':
+          description: More than fits in the grill's storage (about 3000 bytes of presets)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Too much to store, remove a few presets"
+        '415':
+          $ref: '#/components/responses/415'
+        '500':
+          description: The grill couldn't write the presets to its storage
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Couldn't store the presets"
+
+  /notify:
+    get:
+      tags:
+        - utility
+      summary: Per service, whether it is set up and how the last message went
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sending:
+                    type: boolean
+                    description: Messages are queued or being sent (with retries, up to a few minutes)
+                    example: false
+                  telegram:
+                    $ref: '#/components/schemas/NotifyService'
+                  ntfy:
+                    $ref: '#/components/schemas/NotifyService'
+                  pushover:
+                    $ref: '#/components/schemas/NotifyService'
+                  webhook:
+                    $ref: '#/components/schemas/NotifyService'
+
+  /notify/test:
+    post:
+      tags:
+        - utility
+      summary: Send a test notification
+      description: >
+        Queues a test message to every service that is set up, read the result with GET /notify. Needs
+        no admin auth: it only goes where the owner set it up, and it is allowed once every 10 seconds.
+      requestBody:
+        required: true
+        description: Empty body
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '202':
+          description: Queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+        '400':
+          description: No service is set up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "No notifications are set up yet: save a service first"
+        '409':
+          description: The grill isn't connected to WiFi
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "The grill isn't connected to WiFi"
+        '415':
+          description: Content-Type was not application/json
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Content-Type should be application/json"
+        '429':
+          description: A test was sent less than 10 seconds ago
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Sent a test less than 10 seconds ago"
+
+  /update/latest:
+    get:
+      tags:
+        - utility
+      summary: Newest GitHub release and the state of the update check
+      description: >
+        The result of the last check for a newer release on GitHub. Start a check with POST /update/check.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  current:
+                    type: string
+                    example: "26.09.28.2"
+                  latest:
+                    type: string
+                    example: "26.10.03"
+                    description: Newest release version, empty when no check has succeeded yet.
+                  available:
+                    type: boolean
+                    example: true
+                    description: True when latest is newer than current.
+                  checked_seconds_ago:
+                    type: integer
+                    example: 1234
+                    description: Seconds since the last successful check, -1 before the first one.
+                  state:
+                    type: string
+                    enum: [idle, checking, error]
+                    example: idle
+                    description: What the updater is doing.
+                  error:
+                    type: string
+                    example: ""
+                    description: Why the last check failed, empty when it worked.
+                  size:
+                    type: integer
+                    example: 1262368
+                    description: Size of the firmware file in bytes.
+                  last_install_error:
+                    type: string
+                    example: ""
+                    description: Why the last install attempt failed, empty when there was none.
+
+  /update/check:
+    post:
+      tags:
+        - utility
+      summary: Check GitHub for a newer release now
+      description: >
+        Starts a check in the background, read the result with GET /update/latest. Allowed once a minute.
+        Needs no admin auth, it only reads from GitHub.
+      requestBody:
+        required: true
+        description: Empty body
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+        '415':
+          description: Content-Type was not application/json
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Content-Type should be application/json"
+        '409':
+          description: The grill isn't connected to WiFi
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "The grill isn't connected to WiFi"
+        '429':
+          description: Checked less than a minute ago
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Checked less than a minute ago"
+
+  /update/install:
+    post:
+      tags:
+        - utility
+      summary: Install a GitHub release
+      description: >
+        Downloads and installs the given release. The grill answers 202 and restarts into an update mode,
+        which keeps its web server and MQTT off until the update is done or has failed, so expect it to
+        be unreachable for a few minutes. Needs the admin password as basic auth (user admin) when one
+        is set. The password is checked before the body, so a wrong password answers 401 even when the
+        body is invalid too.
+      security:
+        - {}
+        - basicAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version]
+              properties:
+                version:
+                  type: string
+                  example: "26.10.03"
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+        '400':
+          description: Body was not json or has no version
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Body should be json with a version"
+        '401':
+          description: Wrong admin password
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Wrong admin password"
+        '409':
+          description: Not the offered version, or no WiFi
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    examples:
+                      - "That version isn't on offer, check for updates again"
+                      - "The grill isn't connected to WiFi"
+        '412':
+          description: Battery below 30 % and not charging
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Charge the grill first (at least 30 %)"
+        '415':
+          description: Content-Type was not application/json
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Content-Type should be application/json"
+
+  /admin/reset/start:
+    post:
+      tags:
+        - utility
+      summary: Show a code for resetting a forgotten admin password
+      description: >
+        Shows a 6-digit code on the grill's own screen for 5 minutes (and beeps once), so only someone
+        at the grill can reset the admin password with POST /admin/reset. Asking again while a code is
+        valid keeps the same code; a new code can be asked for a minute after the previous one. After 15
+        wrong codes in total, no new code is given until the grill restarts. Needs the json
+        content type (no admin password). Not available over MQTT.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '202':
+          description: The code is on the grill's screen
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  seconds_left:
+                    type: integer
+                    example: 300
+        '409':
+          description: No admin password is set
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "No admin password is set"
+        '415':
+          description: Not sent as application/json
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Content-Type should be application/json"
+        '423':
+          description: 15 wrong codes since the grill started; restart it to try again
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Too many wrong codes. Restart the grill to try again"
+        '429':
+          description: A new code was asked for within a minute of the previous one
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Wait a minute before asking for a new code"
+
+  /admin/reset/cancel:
+    post:
+      tags:
+        - utility
+      summary: Take the password reset code off the grill's screen
+      description: >
+        Ends the current code, like a short press on the grill's button. Always answers 200, also when
+        no code was showing. Needs the json content type.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: No code is showing anymore
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+        '415':
+          $ref: '#/components/responses/415'
+
+  /admin/reset:
+    post:
+      tags:
+        - utility
+      summary: Reset the admin password with the code from the grill's screen
+      description: >
+        Replaces the admin password with admin_password, or removes it when admin_password is empty or
+        left out. Every other setting stays. A code works once; 5 wrong codes end it and a new one is
+        needed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  example: "042917"
+                admin_password:
+                  type: string
+                  maxLength: 64
+                  description: The new admin password; empty or left out removes it
+      responses:
+        '200':
+          description: The admin password was replaced or removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+        '400':
+          description: Body was not json, has no code, or the password is too long
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Body should be json with the code"
+        '403':
+          description: Wrong code
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "Wrong code"
+                  attempts_left:
+                    type: integer
+                    description: Tries left for this code; 0 means it has ended
+                    example: 4
+        '410':
+          description: "No valid code: never asked for, expired, used, or ended after 5 wrong tries"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: string
+                    example: "The code is no longer valid, ask for a new one"
+        '415':
+          $ref: '#/components/responses/415'
 
   /history:
     get:
@@ -1007,7 +2126,7 @@ paths:
                     type: boolean
                     example: true
         '400':
-          description: Malformatted body or probe_id outside 1-8
+          description: Empty or malformatted body, or probe_id outside 1-8
           content:
             application/json:
               schema:
@@ -1046,10 +2165,11 @@ paths:
             enum: ["1"]
           description: Must be "1". Without it the request is rejected before any auth check.
       security:
+        - {}
         - basicAuth: []
       requestBody:
         required: true
-        description: The firmware file
+        description: The firmware file, in any form field (the web app uses `firmware`)
         content:
           multipart/form-data:
             schema:

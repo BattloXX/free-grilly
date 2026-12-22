@@ -2,8 +2,12 @@
 
 #include <Arduino.h>
 #include <atomic>
+#include <time.h>
+#include "esp_timer.h"
 #include "History.h"
 #include "CookSession.h"
+#include "Timers.h"
+#include "ProbeSteps.h"
 
 class Probe;
 class Buzzer;
@@ -28,6 +32,13 @@ namespace grill {
     // Bitmask of probes that caused the current alarm, bit (n-1) for probe n. Written only by
     // task_alarm, cleared with alarm_sounding once the alarm is finished or muted.
     extern volatile uint8_t alarm_probes;
+    // Bitmask of timer slots that caused the current alarm, bit n for slot n. Like alarm_probes.
+    extern volatile uint8_t alarm_timers;
+
+    // Countdown timers. Started from the API, run out in task_alarm, read by the screen, the API and
+    // mqtt: only touch them under the SharedLock.
+    extern timers::TimerList timer_list;
+    extern steps::StepAlerts step_alerts;   // under SharedLock
 
     // Wifi
     extern bool wifi_connected;
@@ -35,7 +46,6 @@ namespace grill {
     // written by the wifi event task and read by others without a lock, a String could be freed mid-read.
     extern char wifi_ip[16];
     extern int wifi_signal;
-    extern bool internet_connectivity;
     // "grilly-plus-" + first 8 hex chars of config::grill_uuid, computed once at boot (Settings.h)
     // after load_settings and before WiFi starts. Read-only after that, so no lock is needed.
     extern char hostname[32];
@@ -74,4 +84,22 @@ namespace grill {
     // webserver and mqtt tasks, so only touch it under the SharedLock.
     extern history::ProbeHistory probe_history[8];
     extern history::CookSession cook_session;
+
+    // The history's clock: seconds since start-up plus history_base_s. A cook that carries on after a
+    // restart moves the base on, so the saved samples and the new ones share one time axis. Set once
+    // by the probes task. esp_timer_get_time() instead of millis(), which wraps at ~49.7 days.
+    extern volatile uint32_t history_base_s;
+    inline uint32_t history_now_s(){ return (uint32_t)(esp_timer_get_time() / 1000000ULL) + history_base_s; }
+
+    // -1 = this start didn't carry on a cook, -2 = it did but how long the grill was off is unknown,
+    // else the seconds it was off
+    extern volatile int32_t resumed_off_s;
+    // Set by Clear history so the probes task saves the cook soon
+    extern volatile bool resume_save_requested;
+
+    // True once NTP or the app (POST /api/time) set the clock
+    inline bool clock_known(){ return time(nullptr) > 1700000000; }
 }
+
+// Saves the cook right away (main.cpp), before the grill switches itself off or restarts for an update
+void save_resume_now();

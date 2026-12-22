@@ -1,4 +1,5 @@
 #pragma once
+#include "ProbeSteps.h"
 #include <Arduino.h>
 
 // #ifndef PROBE_H
@@ -17,6 +18,7 @@ private:
 
 	const int   TEMP_HYSTERISIS_OFFSET		   =     2; // The amount of degrees a probe should be seperated from a temp to be eligible again to beep
 	const int   READINGS_TO_CHANGE_STATE	   =     3; // Readings in a row needed to switch between connected and disconnected
+	const uint32_t LOW_CONFIRM_MS			   = 30000; // With the lid pause on: below the minimum this long before "too low" counts
 
 	int  state_change_readings				   =     0; // Readings in a row that disagree with the connected state
 
@@ -43,6 +45,17 @@ public:
 	String type = "grilleye_iris";						// The probe type
 	
 	String name = "Probe";      						// The probe name
+	String type_icon = "";								// Food type for the icon ("beef", ...), "" = none
+	steps::StepList steps;								// Target mode: "Wrap at 74", see ProbeSteps.h
+	volatile uint8_t step_fired = 0;					// Steps that just fired, set by the probes task, played by the alarm task
+	// What it already beeped for (bit 0 the target, 1 almost, 2 outside the range), saved so a
+	// restart doesn't beep and start the rest timer again for a target that was already reached
+	uint8_t beep_flags() const;
+	void restore_beep_flags(uint8_t flags);
+
+	int rest_minutes = 0;								// Target mode: a rest timer this long starts at the target, 0 = off
+	bool reached_target = false;						// Set by check_temperature_status when the target is reached,
+														// cleared by the probes task once it started the rest timer
 
 	float temperature;								    // The last known temperature for the chosen temperature_unit
 														// in the grill settings
@@ -53,11 +66,16 @@ public:
 	float minimum_temperature 				   = 0;		// The minimum, used for temperature ranges
 	float target_temperature  				   = 0;		// The target temperature
 	bool connected            				   = false;	// If the probe is connected
-	long connected_time						   = 0;		// Time since probe is connected
+	long connected_time						   = 0;		// Uptime seconds when the probe was connected
 	
 	bool alarm                				   = false;	// Is the probe currently in an alarm state
 	volatile bool warn_before 				   = false;	// Set by the probes task, played and cleared by the alarm task
 	volatile int32_t eta_seconds 			   = -1;	// Seconds until the target temperature, -1 = unknown. Set by the probes task from the history.
+	volatile bool eta_rough 				   = false;	// The estimate is early or only from the current rate, show it as a range. Set with eta_seconds.
+	volatile bool stalled 					   = false;	// In the stall: flat for 20 minutes between 60 and 80 C. Set by the probes task.
+	volatile bool lid_open 					   = false;	// Range mode: a sharp drop, the "too low" alarm waits. Set by the probes task.
+	bool is_low 							   = false;	// Below the minimum, since low_since_ms
+	uint32_t low_since_ms 					   = 0;		// When the reading went below the minimum
 
 	/**
 	 * @brief Construct a new Probe object
@@ -111,6 +129,16 @@ public:
 	 * @param probe_name the name
 	 */
 	void set_name(String probe_name);
+
+	/**
+	 * @brief Set the food type for the icon, a key from FoodTypes or "" for none
+	 */
+	void set_type_icon(String type_icon);
+
+	/**
+	 * @brief Set the rest time in minutes, 0-180, 0 = no rest timer
+	 */
+	void set_rest_minutes(int minutes);
 
 	/**
 	 * @brief Set the user calibration offset, added to the Celsius reading of a valid measurement

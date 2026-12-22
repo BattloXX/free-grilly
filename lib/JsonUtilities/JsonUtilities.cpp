@@ -3,13 +3,18 @@
 #include <WiFi.h>
 #include <chrono>
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 
+#include "FoodTypes.h"
 #include "Config.h"
 #include "Grill.h"
 #include "GrillConfig.h"
 #include "JsonUtilities.h"
+#include "NotifyEvents.h"
 #include "Probe.h"
+#include "Resume.h"
 #include "SharedLock.h"
+#include "Updater.h"
 
 // Every function uses its own JsonDocument. The api, mqtt and opengrill tasks call these at the same
 // time, a shared document got cleared and filled by one task while another was serializing it.
@@ -108,11 +113,63 @@ class FieldReader {
         }
 };
 
+// The full steps of a probe, for /api/probes and the MQTT probes topic
+void add_steps_json(JsonObject out, const Probe& probe){
+    JsonArray list = out["steps"].to<JsonArray>();
+    for(size_t i = 0; i < probe.steps.count(); i++){
+        const steps::Step& step = probe.steps.at(i);
+        JsonObject item = list.add<JsonObject>();
+        item["action"]      = (const char*)step.action;
+        item["temperature"] = step.temperature;
+        item["done"]        = step.done;
+        item["ignored"]     = probe.steps.ignored(i, probe.target_temperature);
+    }
+    out["step_alert"] = grill::step_alerts.step_of(probe.number - 1, millis());
+}
+
+// What /api/grill and the MQTT grill topic get: the next step and the one to do now. The full list
+// would take the status past its 4 KB buffer with 8 probes and 6 timers.
+void add_step_summary_json(JsonObject out, const Probe& probe){
+    bool target_mode = probe.target_temperature > 0 && probe.minimum_temperature <= 0;
+    int next = target_mode ? probe.steps.next(probe.target_temperature) : -1;
+    if(next >= 0){
+        JsonObject step = out["next_step"].to<JsonObject>();
+        step["action"]      = (const char*)probe.steps.at(next).action;
+        step["temperature"] = probe.steps.at(next).temperature;
+    } else {
+        out["next_step"] = nullptr;
+    }
+    int alert = grill::step_alerts.step_of(probe.number - 1, millis());
+    if(alert >= (int)probe.steps.count()){ alert = -1; }
+    out["step_alert"]        = alert;
+    out["step_alert_action"] = alert >= 0 ? (const char*)probe.steps.at(alert).action : "";
+}
+
+// Reads "steps" ([{"action", "temperature"}]) into list. Returns the error, or "".
+String read_steps(JsonVariantConst value, steps::Step* list, size_t* count, float target, const steps::StepList* kept){
+    if(!value.is<JsonArrayConst>()){ return "steps should be a list"; }
+    JsonArrayConst items = value.as<JsonArrayConst>();
+    if(items.size() > steps::MAX_STEPS){ return "At most 3 steps"; }
+    *count = 0;
+    for(JsonVariantConst item : items){
+        const char* action = item["action"] | (const char*)nullptr;
+        std::string error = steps::check_action(action);
+        if(!error.empty()){ return error.c_str(); }
+        if(!item["temperature"].is<int>()){ return "A step should be 1 or more degrees"; }
+        steps::Step& step = list[(*count)++];
+        strncpy(step.action, action, steps::ACTION_LENGTH);
+        step.action[steps::ACTION_LENGTH] = 0;
+        step.temperature = item["temperature"].as<int>();
+        step.done = false;
+    }
+    return steps::check(list, *count, target, kept).c_str();
+}
+
 // Seconds since the probe was connected, 0 when it isn't. connected_time is set from the same clock
 // in Probe::calculate_temperature.
 long connected_seconds(const Probe& probe){
     if(!probe.connected){ return 0; }
-    long now = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    long now = (long)(esp_timer_get_time() / 1000000LL);    // not the system clock: NTP sets it
     return now - probe.connected_time;
 }
 
@@ -130,6 +187,8 @@ String update_probe(Probe& probe, JsonObjectConst item, bool apply, bool null_is
     int    celcius  = probe.reference_celcius;
     int    beta     = probe.reference_beta;
     float  offset   = probe.offset_celcius;
+    String icon     = probe.type_icon;
+    int    rest     = probe.rest_minutes;
 
     // A missing key is unbound, an explicit null is bound but null
     bool target_null   = null_is_zero && !item["target_temperature"].isUnbound()  && item["target_temperature"].isNull();
@@ -147,7 +206,19 @@ String update_probe(Probe& probe, JsonObjectConst item, bool apply, bool null_is
     fields.number("reference_celcius", celcius, -100, 500);
     fields.number("reference_beta", beta, 0, 100000);
     fields.number("offset_celcius", offset, -10.0, 10.0);
+    fields.text("type_icon", icon);
+    fields.number("rest_minutes", rest, 0, 180);
     if(!fields.error.isEmpty()){ return fields.error; }
+    steps::Step step_list[steps::MAX_STEPS];
+    size_t step_count = 0;
+    bool steps_given = !item["steps"].isUnbound();
+    if(steps_given){
+        String error = read_steps(item["steps"], step_list, &step_count, target, &probe.steps);
+        if(!error.isEmpty()){ return error; }
+    }
+    if(!food::type_valid(icon.c_str())){
+        return "type_icon should be empty or one of beef, lamb, pork, poultry, fish, sausage, vegetables, pit, other";
+    }
 
     bool type_given = fields.present("probe_type") || fields.present("reference_kohm")
                    || fields.present("reference_celcius") || fields.present("reference_beta");
@@ -158,14 +229,31 @@ String update_probe(Probe& probe, JsonObjectConst item, bool apply, bool null_is
     }
 
     if(apply){
+        bool temperatures_changed = target != probe.target_temperature || minimum != probe.minimum_temperature;
         if(target_given || minimum_given){ probe.set_temperature(target, minimum); }
+        bool steps_changed = steps_given && probe.steps.set(step_list, step_count);
+        if(((target_given || minimum_given) && temperatures_changed) || steps_changed){
+            grill::step_alerts.clear_probe(probe.number - 1);
+        }
         if(type_given){ probe.set_type(type, kohm, celcius, beta); }
         if(fields.present("name")){ probe.set_name(name); }
         if(fields.present("offset_celcius")){ probe.set_offset(offset); }
+        if(fields.present("type_icon")){ probe.set_type_icon(icon); }
+        if(fields.present("rest_minutes")){ probe.set_rest_minutes(rest); }
     }
     return "";
 }
 
+}
+
+void add_timer_json(JsonObject out, int slot, uint32_t now_ms){
+    const timers::Timer& timer = grill::timer_list.at(slot);
+    out["id"]          = timer.id;
+    out["name"]        = (const char*)timer.name;
+    out["remaining_s"] = (grill::timer_list.remaining_ms(slot, now_ms) + 999) / 1000;
+    out["length_s"]    = timer.length_ms / 1000;
+    out["done"]        = timer.done;
+    out["probe"]       = timer.probe;
 }
 
 void JsonUtilities::load_json_status(char *buffer){
@@ -180,6 +268,9 @@ void JsonUtilities::load_json_status(char *buffer){
     jsondoc["battery_percentage"] = grill::battery_percentage;
     jsondoc["battery_charging"]   = grill::battery_charging;
     jsondoc["battery_millivolts"] = grill::battery_millivolts;
+    jsondoc["heap_free"]          = ESP.getFreeHeap();
+    jsondoc["heap_largest"]       = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    jsondoc["heap_min_free"]      = ESP.getMinFreeHeap();
     jsondoc["last_reset_reason"]  = grill::last_reset_reason;
     jsondoc["last_off_reason"]    = grill::last_off_reason;
     jsondoc["sleep_wakes"]        = grill::sleep_wakes;
@@ -191,6 +282,8 @@ void JsonUtilities::load_json_status(char *buffer){
     jsondoc["battery_remaining_mah"] = grill::battery_remaining_mah.load();
     jsondoc["auto_off_in_seconds"] = grill::auto_off_in_seconds.load();
     jsondoc["uptime_seconds"]     = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+    jsondoc["clock_known"]        = grill::clock_known();
+    jsondoc["resumed_off_s"]      = (int32_t)grill::resumed_off_s;
     jsondoc["wifi_connected"]     = grill::wifi_connected;
     jsondoc["wifi_ssid"]          = config::wifi_ssid;
     jsondoc["wifi_ip"]            = grill::wifi_ip;
@@ -203,6 +296,14 @@ void JsonUtilities::load_json_status(char *buffer){
         char cook_session_id[24];   // "c-" + 8 hex + "-" + up to 5 digits
         grill::cook_session.format_id(cook_session_id, sizeof(cook_session_id));
         jsondoc["cook_session"]["id"] = cook_session_id;
+    }
+    jsondoc["update_available"]   = updater::update_available();
+    jsondoc["alarm_timers"]       = grill::alarm_timers;
+
+    JsonArray timer_data = jsondoc["timers"].to<JsonArray>();
+    uint32_t now_ms = millis();
+    for (int i = 0; i < (int)timers::MAX_TIMERS; i++) {
+        if (grill::timer_list.at(i).id != 0) { add_timer_json(timer_data.add<JsonObject>(), i, now_ms); }
     }
 
     JsonArray probeData = jsondoc["probes"].to<JsonArray>();
@@ -217,6 +318,12 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_0["connected_seconds"] = connected_seconds(grill::probe_1);
     probeData_0["alarm"] = (grill::alarm_probes & (1 << 0)) != 0;
     probeData_0["eta_seconds"] = grill::probe_1.eta_seconds;
+    probeData_0["eta_rough"] = grill::probe_1.eta_rough;
+    probeData_0["stalled"] = grill::probe_1.stalled;
+    probeData_0["lid_open"] = grill::probe_1.lid_open;
+    probeData_0["type_icon"] = grill::probe_1.type_icon;
+    probeData_0["rest_minutes"] = grill::probe_1.rest_minutes;
+    add_step_summary_json(probeData_0, grill::probe_1);
 
     JsonObject probeData_1 = probeData.add<JsonObject>();
     probeData_1["probe_id"] = 2;
@@ -228,6 +335,12 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_1["connected_seconds"] = connected_seconds(grill::probe_2);
     probeData_1["alarm"] = (grill::alarm_probes & (1 << 1)) != 0;
     probeData_1["eta_seconds"] = grill::probe_2.eta_seconds;
+    probeData_1["eta_rough"] = grill::probe_2.eta_rough;
+    probeData_1["stalled"] = grill::probe_2.stalled;
+    probeData_1["lid_open"] = grill::probe_2.lid_open;
+    probeData_1["type_icon"] = grill::probe_2.type_icon;
+    probeData_1["rest_minutes"] = grill::probe_2.rest_minutes;
+    add_step_summary_json(probeData_1, grill::probe_2);
 
     JsonObject probeData_2 = probeData.add<JsonObject>();
     probeData_2["probe_id"] = 3;
@@ -239,6 +352,12 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_2["connected_seconds"] = connected_seconds(grill::probe_3);
     probeData_2["alarm"] = (grill::alarm_probes & (1 << 2)) != 0;
     probeData_2["eta_seconds"] = grill::probe_3.eta_seconds;
+    probeData_2["eta_rough"] = grill::probe_3.eta_rough;
+    probeData_2["stalled"] = grill::probe_3.stalled;
+    probeData_2["lid_open"] = grill::probe_3.lid_open;
+    probeData_2["type_icon"] = grill::probe_3.type_icon;
+    probeData_2["rest_minutes"] = grill::probe_3.rest_minutes;
+    add_step_summary_json(probeData_2, grill::probe_3);
 
     JsonObject probeData_3 = probeData.add<JsonObject>();
     probeData_3["probe_id"] = 4;
@@ -250,6 +369,12 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_3["connected_seconds"] = connected_seconds(grill::probe_4);
     probeData_3["alarm"] = (grill::alarm_probes & (1 << 3)) != 0;
     probeData_3["eta_seconds"] = grill::probe_4.eta_seconds;
+    probeData_3["eta_rough"] = grill::probe_4.eta_rough;
+    probeData_3["stalled"] = grill::probe_4.stalled;
+    probeData_3["lid_open"] = grill::probe_4.lid_open;
+    probeData_3["type_icon"] = grill::probe_4.type_icon;
+    probeData_3["rest_minutes"] = grill::probe_4.rest_minutes;
+    add_step_summary_json(probeData_3, grill::probe_4);
 
     JsonObject probeData_4 = probeData.add<JsonObject>();
     probeData_4["probe_id"] = 5;
@@ -261,6 +386,12 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_4["connected_seconds"] = connected_seconds(grill::probe_5);
     probeData_4["alarm"] = (grill::alarm_probes & (1 << 4)) != 0;
     probeData_4["eta_seconds"] = grill::probe_5.eta_seconds;
+    probeData_4["eta_rough"] = grill::probe_5.eta_rough;
+    probeData_4["stalled"] = grill::probe_5.stalled;
+    probeData_4["lid_open"] = grill::probe_5.lid_open;
+    probeData_4["type_icon"] = grill::probe_5.type_icon;
+    probeData_4["rest_minutes"] = grill::probe_5.rest_minutes;
+    add_step_summary_json(probeData_4, grill::probe_5);
 
     JsonObject probeData_5 = probeData.add<JsonObject>();
     probeData_5["probe_id"] = 6;
@@ -272,6 +403,12 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_5["connected_seconds"] = connected_seconds(grill::probe_6);
     probeData_5["alarm"] = (grill::alarm_probes & (1 << 5)) != 0;
     probeData_5["eta_seconds"] = grill::probe_6.eta_seconds;
+    probeData_5["eta_rough"] = grill::probe_6.eta_rough;
+    probeData_5["stalled"] = grill::probe_6.stalled;
+    probeData_5["lid_open"] = grill::probe_6.lid_open;
+    probeData_5["type_icon"] = grill::probe_6.type_icon;
+    probeData_5["rest_minutes"] = grill::probe_6.rest_minutes;
+    add_step_summary_json(probeData_5, grill::probe_6);
 
     JsonObject probeData_6 = probeData.add<JsonObject>();
     probeData_6["probe_id"] = 7;
@@ -283,6 +420,12 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_6["connected_seconds"] = connected_seconds(grill::probe_7);
     probeData_6["alarm"] = (grill::alarm_probes & (1 << 6)) != 0;
     probeData_6["eta_seconds"] = grill::probe_7.eta_seconds;
+    probeData_6["eta_rough"] = grill::probe_7.eta_rough;
+    probeData_6["stalled"] = grill::probe_7.stalled;
+    probeData_6["lid_open"] = grill::probe_7.lid_open;
+    probeData_6["type_icon"] = grill::probe_7.type_icon;
+    probeData_6["rest_minutes"] = grill::probe_7.rest_minutes;
+    add_step_summary_json(probeData_6, grill::probe_7);
 
     JsonObject probeData_7 = probeData.add<JsonObject>();
     probeData_7["probe_id"] = 8;
@@ -294,6 +437,12 @@ void JsonUtilities::load_json_status(char *buffer){
     probeData_7["connected_seconds"] = connected_seconds(grill::probe_8);
     probeData_7["alarm"] = (grill::alarm_probes & (1 << 7)) != 0;
     probeData_7["eta_seconds"] = grill::probe_8.eta_seconds;
+    probeData_7["eta_rough"] = grill::probe_8.eta_rough;
+    probeData_7["stalled"] = grill::probe_8.stalled;
+    probeData_7["lid_open"] = grill::probe_8.lid_open;
+    probeData_7["type_icon"] = grill::probe_8.type_icon;
+    probeData_7["rest_minutes"] = grill::probe_8.rest_minutes;
+    add_step_summary_json(probeData_7, grill::probe_8);
 
     jsondoc.shrinkToFit();
     serializeJson(jsondoc, buffer, config::json_buffer_size);
@@ -315,9 +464,30 @@ void JsonUtilities::load_json_settings(char* buffer){
     jsondoc["beep_enabled"]              = config::beep_enabled;
     jsondoc["beep_volume"]               = config::beep_volume;
     jsondoc["beep_degrees_before"]       = config::beep_degrees_before;
+    jsondoc["beep_at_step"]              = config::beep_at_step;
+    jsondoc["lid_pause_minutes"]         = config::lid_pause_minutes;
     jsondoc["beep_outside_target"]       = config::beep_outside_target;
     jsondoc["beep_on_ready"]             = config::beep_on_ready;
     jsondoc["cucaracha_enabled"]         = config::cucaracha_enabled;
+
+    jsondoc["telegram_token_set"]        = config::telegram_token.length() > 0;
+    jsondoc["telegram_chat_id"]          = config::telegram_chat_id;
+    // On ntfy.sh whoever knows the topic can read along, so the topic is kept secret like a password
+    jsondoc["ntfy_url_set"]              = config::ntfy_url.length() > 0;
+    jsondoc["ntfy_server"]               = notify::ntfy_server_of(config::ntfy_url.c_str());
+    jsondoc["ntfy_token_set"]            = config::ntfy_token.length() > 0;
+    jsondoc["pushover_user_set"]         = config::pushover_user.length() > 0;
+    jsondoc["pushover_token_set"]        = config::pushover_token.length() > 0;
+    // A webhook URL often holds a secret id (Home Assistant), so only its server is shown
+    jsondoc["webhook_url_set"]           = config::webhook_url.length() > 0;
+    jsondoc["webhook_server"]            = notify::url_server_of(config::webhook_url.c_str());
+    jsondoc["notify_ready"]              = config::notify_ready;
+    jsondoc["notify_almost"]             = config::notify_almost;
+    jsondoc["notify_outside"]            = config::notify_outside;
+    jsondoc["notify_stall"]              = config::notify_stall;
+    jsondoc["notify_battery"]            = config::notify_battery;
+    jsondoc["notify_timer"]              = config::notify_timer;
+    jsondoc["notify_step"]               = config::notify_step;
 
     jsondoc["screen_timeout_minutes"]    = config::screen_timeout_minutes;
     jsondoc["backlight_timeout_minutes"] = config::backlight_timeout_minutes;
@@ -336,6 +506,7 @@ void JsonUtilities::load_json_settings(char* buffer){
     jsondoc["mqtt_topic"]                = config::mqtt_topic;
     jsondoc["mqtt_user"]                 = config::mqtt_user;
     jsondoc["mqtt_password_set"]         = config::mqtt_password.length() > 0;
+    jsondoc["mqtt_ha_discovery"]         = config::mqtt_ha_discovery;
 
     jsondoc["wifi_ssid"]                 = config::wifi_ssid;
     jsondoc["wifi_ip"]                   = config::wifi_ip;
@@ -386,9 +557,26 @@ jsonResult JsonUtilities::save_json_settings(char* raw_json, bool admin_authoriz
             fields.boolean("beep_enabled",              config::beep_enabled);
             fields.number("beep_volume",                config::beep_volume, 0, 5);
             fields.number("beep_degrees_before",        config::beep_degrees_before, 0, 100);
+            fields.boolean("beep_at_step",              config::beep_at_step);
+            fields.number("lid_pause_minutes",          config::lid_pause_minutes, 0, 30);
             fields.boolean("beep_outside_target",       config::beep_outside_target);
             fields.boolean("beep_on_ready",             config::beep_on_ready);
             fields.boolean("cucaracha_enabled",         config::cucaracha_enabled);
+
+            fields.text("telegram_token",               config::telegram_token);
+            fields.text("telegram_chat_id",             config::telegram_chat_id);
+            fields.text("ntfy_url",                     config::ntfy_url);
+            fields.text("ntfy_token",                   config::ntfy_token);
+            fields.text("pushover_user",                config::pushover_user);
+            fields.text("pushover_token",               config::pushover_token);
+            fields.text("webhook_url",                  config::webhook_url);
+            fields.boolean("notify_ready",              config::notify_ready);
+            fields.boolean("notify_almost",             config::notify_almost);
+            fields.boolean("notify_outside",            config::notify_outside);
+            fields.boolean("notify_stall",              config::notify_stall);
+            fields.boolean("notify_battery",            config::notify_battery);
+            fields.boolean("notify_timer",              config::notify_timer);
+            fields.boolean("notify_step",               config::notify_step);
 
             fields.number("screen_timeout_minutes",     config::screen_timeout_minutes, 0, 10000);
             fields.number("backlight_timeout_minutes",  config::backlight_timeout_minutes, 0, 10000);
@@ -407,6 +595,7 @@ jsonResult JsonUtilities::save_json_settings(char* raw_json, bool admin_authoriz
             fields.text("mqtt_topic",                   config::mqtt_topic);
             fields.text("mqtt_user",                    config::mqtt_user);
             fields.text("mqtt_password",                config::mqtt_password);
+            fields.boolean("mqtt_ha_discovery",         config::mqtt_ha_discovery);
 
             fields.text("wifi_ssid",                    config::wifi_ssid);
             fields.text("wifi_password",                config::wifi_password);
@@ -435,6 +624,23 @@ jsonResult JsonUtilities::save_json_settings(char* raw_json, bool admin_authoriz
             }
         }
 
+        if(check.present("ntfy_url")){
+            String url = json_data["ntfy_url"].as<String>();
+            url.trim();
+            char server[160], topic[65];
+            if(!url.isEmpty() && !notify::ntfy_split(url.c_str(), server, sizeof(server), topic, sizeof(topic))){
+                return {false, "ntfy_url should be empty or look like https://ntfy.sh/your-topic"};
+            }
+        }
+
+        if(check.present("webhook_url")){
+            String url = json_data["webhook_url"].as<String>();
+            url.trim();
+            if(!url.isEmpty() && !notify::webhook_url_ok(url.c_str())){
+                return {false, "webhook_url should be empty or an http(s):// URL without spaces or user:password@"};
+            }
+        }
+
         if(check.present("temperature_unit")){
             String unit = json_data["temperature_unit"].as<String>();
             if(unit != "celcius" && unit != "fahrenheit"){
@@ -442,8 +648,26 @@ jsonResult JsonUtilities::save_json_settings(char* raw_json, bool admin_authoriz
             }
         }
 
+        // The ntfy token belongs to its server. Whoever can change the settings must not be able to
+        // point the URL at their own server and receive the saved token: a new server without a new
+        // token drops the old one.
+        std::string old_ntfy_server = notify::ntfy_server_of(config::ntfy_url.c_str());
+
         FieldReader store(json_data, true);
         read_settings(store);
+
+        // Pasted tokens and chat IDs often carry a space or a newline
+        config::telegram_token.trim();
+        config::telegram_chat_id.trim();
+        config::ntfy_url.trim();
+        config::ntfy_token.trim();
+        config::pushover_user.trim();
+        config::pushover_token.trim();
+        config::webhook_url.trim();
+        if(check.present("ntfy_url") && !check.present("ntfy_token")
+           && notify::ntfy_server_of(config::ntfy_url.c_str()) != old_ntfy_server){
+            config::ntfy_token = "";
+        }
 
         // Set default value for empty topics
         if(config::mqtt_topic.length() == 0){
@@ -474,6 +698,12 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_0["reference_beta"] = grill::probe_1.reference_beta;
     doc_0["offset_celcius"] = grill::probe_1.offset_celcius;
     doc_0["eta_seconds"] = grill::probe_1.eta_seconds;
+    doc_0["eta_rough"] = grill::probe_1.eta_rough;
+    doc_0["stalled"] = grill::probe_1.stalled;
+    doc_0["lid_open"] = grill::probe_1.lid_open;
+    doc_0["type_icon"] = grill::probe_1.type_icon;
+    doc_0["rest_minutes"] = grill::probe_1.rest_minutes;
+    add_steps_json(doc_0, grill::probe_1);
 
     JsonObject doc_1 = jsondoc.add<JsonObject>();
     doc_1["probe_id"] = 2;
@@ -488,6 +718,12 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_1["reference_beta"] = grill::probe_2.reference_beta;
     doc_1["offset_celcius"] = grill::probe_2.offset_celcius;
     doc_1["eta_seconds"] = grill::probe_2.eta_seconds;
+    doc_1["eta_rough"] = grill::probe_2.eta_rough;
+    doc_1["stalled"] = grill::probe_2.stalled;
+    doc_1["lid_open"] = grill::probe_2.lid_open;
+    doc_1["type_icon"] = grill::probe_2.type_icon;
+    doc_1["rest_minutes"] = grill::probe_2.rest_minutes;
+    add_steps_json(doc_1, grill::probe_2);
 
     JsonObject doc_2 = jsondoc.add<JsonObject>();
     doc_2["probe_id"] = 3;
@@ -502,6 +738,12 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_2["reference_beta"] = grill::probe_3.reference_beta;
     doc_2["offset_celcius"] = grill::probe_3.offset_celcius;
     doc_2["eta_seconds"] = grill::probe_3.eta_seconds;
+    doc_2["eta_rough"] = grill::probe_3.eta_rough;
+    doc_2["stalled"] = grill::probe_3.stalled;
+    doc_2["lid_open"] = grill::probe_3.lid_open;
+    doc_2["type_icon"] = grill::probe_3.type_icon;
+    doc_2["rest_minutes"] = grill::probe_3.rest_minutes;
+    add_steps_json(doc_2, grill::probe_3);
 
     JsonObject doc_3 = jsondoc.add<JsonObject>();
     doc_3["probe_id"] = 4;
@@ -516,6 +758,12 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_3["reference_beta"] = grill::probe_4.reference_beta;
     doc_3["offset_celcius"] = grill::probe_4.offset_celcius;
     doc_3["eta_seconds"] = grill::probe_4.eta_seconds;
+    doc_3["eta_rough"] = grill::probe_4.eta_rough;
+    doc_3["stalled"] = grill::probe_4.stalled;
+    doc_3["lid_open"] = grill::probe_4.lid_open;
+    doc_3["type_icon"] = grill::probe_4.type_icon;
+    doc_3["rest_minutes"] = grill::probe_4.rest_minutes;
+    add_steps_json(doc_3, grill::probe_4);
 
     JsonObject doc_4 = jsondoc.add<JsonObject>();
     doc_4["probe_id"] = 5;
@@ -530,6 +778,12 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_4["reference_beta"] = grill::probe_5.reference_beta;
     doc_4["offset_celcius"] = grill::probe_5.offset_celcius;
     doc_4["eta_seconds"] = grill::probe_5.eta_seconds;
+    doc_4["eta_rough"] = grill::probe_5.eta_rough;
+    doc_4["stalled"] = grill::probe_5.stalled;
+    doc_4["lid_open"] = grill::probe_5.lid_open;
+    doc_4["type_icon"] = grill::probe_5.type_icon;
+    doc_4["rest_minutes"] = grill::probe_5.rest_minutes;
+    add_steps_json(doc_4, grill::probe_5);
 
     JsonObject doc_5 = jsondoc.add<JsonObject>();
     doc_5["probe_id"] = 6;
@@ -544,6 +798,12 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_5["reference_beta"] = grill::probe_6.reference_beta;
     doc_5["offset_celcius"] = grill::probe_6.offset_celcius;
     doc_5["eta_seconds"] = grill::probe_6.eta_seconds;
+    doc_5["eta_rough"] = grill::probe_6.eta_rough;
+    doc_5["stalled"] = grill::probe_6.stalled;
+    doc_5["lid_open"] = grill::probe_6.lid_open;
+    doc_5["type_icon"] = grill::probe_6.type_icon;
+    doc_5["rest_minutes"] = grill::probe_6.rest_minutes;
+    add_steps_json(doc_5, grill::probe_6);
 
     JsonObject doc_6 = jsondoc.add<JsonObject>();
     doc_6["probe_id"] = 7;
@@ -558,6 +818,12 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_6["reference_beta"] = grill::probe_7.reference_beta;
     doc_6["offset_celcius"] = grill::probe_7.offset_celcius;
     doc_6["eta_seconds"] = grill::probe_7.eta_seconds;
+    doc_6["eta_rough"] = grill::probe_7.eta_rough;
+    doc_6["stalled"] = grill::probe_7.stalled;
+    doc_6["lid_open"] = grill::probe_7.lid_open;
+    doc_6["type_icon"] = grill::probe_7.type_icon;
+    doc_6["rest_minutes"] = grill::probe_7.rest_minutes;
+    add_steps_json(doc_6, grill::probe_7);
 
     JsonObject doc_7 = jsondoc.add<JsonObject>();
     doc_7["probe_id"] = 8;
@@ -572,6 +838,12 @@ void JsonUtilities::load_json_probes(char* buffer){
     doc_7["reference_beta"] = grill::probe_8.reference_beta;
     doc_7["offset_celcius"] = grill::probe_8.offset_celcius;
     doc_7["eta_seconds"] = grill::probe_8.eta_seconds;
+    doc_7["eta_rough"] = grill::probe_8.eta_rough;
+    doc_7["stalled"] = grill::probe_8.stalled;
+    doc_7["lid_open"] = grill::probe_8.lid_open;
+    doc_7["type_icon"] = grill::probe_8.type_icon;
+    doc_7["rest_minutes"] = grill::probe_8.rest_minutes;
+    add_steps_json(doc_7, grill::probe_8);
 
     jsondoc.shrinkToFit();
     serializeJson(jsondoc, buffer, config::json_buffer_size);
@@ -616,7 +888,11 @@ jsonResult JsonUtilities::clear_json_history(char* jsondata){
 
     SharedLock lock;    // the probes task writes the history
     grill::probe_history[probe_id - 1].clear();
+    grill::resume_save_requested = true;    // or the cleared graph comes back after a restart
+    resume::cleared_graphs |= 1 << (probe_id - 1);     // or it comes back with a saved cook that waits for the clock
     probe->eta_seconds = history::ETA_UNKNOWN;
+    probe->eta_rough = false;
+    probe->stalled = false;
     return {true, ""};
 }
 
@@ -801,7 +1077,8 @@ void JsonUtilities::load_json_info(char* buffer){
     JsonArray capabilities = jsondoc["capabilities"].to<JsonArray>();
     for (const char* capability : {"history", "eta", "clear_history", "alarm_mute", "alarm_probes",
                                    "alarm_probe_mute", "calibration_offset", "diagnostics", "ota_upload",
-                                   "cook_session", "power_saving", "auto_off"}) {
+                                   "cook_session", "power_saving", "auto_off", "github_update", "admin_reset",
+                                   "timers", "steps"}) {
         capabilities.add(capability);
     }
     capabilities.add("loxone"); capabilities.add("power_off"); capabilities.add("mqtt_flat");

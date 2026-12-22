@@ -33,7 +33,8 @@ public:
     */
    bool show_settings_page(void);
     /**
-    *	@brief Turns the screen and backlight on with the current brightness and restarts their timeouts
+    *	@brief Turns the backlight on with the current brightness, restarts the timeouts and has the
+    *   next display_update turn the screen on (within a second). Safe from any task.
     *	@return true
     */
     bool wake(void);
@@ -42,10 +43,19 @@ public:
     * 	@return true
     */
     bool sleep(void);
+    /**
+    *	@brief Full screen progress for the update mode: title, version, bar and a short status line
+    *   @param percent 0-100, or -1 to leave the bar out
+    */
+    void draw_update(const char* version, int percent, const char* status);
 
 
 
 private:
+    /**
+    *	@brief Draws one frame and sends it, only from display_update
+    */
+    void draw_frame(void);
     /**
     *	@brief Subroutine to update the thermometer display
     *   @param xLoc x axis base location
@@ -103,7 +113,12 @@ private:
     *	@brief Seconds until the probe reaches its target, -1 when unknown
     *   @param connectedProbe probe number
     */
+    // The food type index of a probe (FoodTypes), -1 = none
+    int get_food_icon(int connectedProbe);
+    bool get_stalled(int connectedProbe);
+    bool get_lid_open(int connectedProbe);
     int32_t get_eta(int connectedProbe);
+    bool get_eta_rough(int connectedProbe);
     /**
     *	@brief Inverts a box over a probe label every other screen update while that probe's alarm sounds
     *   @param connectedProbe probe number
@@ -136,6 +151,30 @@ private:
     *	@return true 
     */
     bool draw_screen_info(void);
+    /**
+    *	@brief The code for resetting the admin password, shown instead of every page while it is valid
+    */
+    void draw_screen_reset_code(const char* code, uint32_t seconds_left);
+    /**
+    *	@brief The timer that ends first, in the top bar: an hourglass and m:ss (h:mm from an hour up)
+    */
+    void draw_timer_bar(void);
+    /**
+    *	@brief A timer ran out: its name and TIME'S UP, instead of every page until it is stopped
+    *   @param slot the first finished timer slot
+    *   @param more how many other timers are finished too
+    */
+    void draw_timer_done(int slot, int more);
+    void draw_step_page(uint8_t probe, uint8_t step, int more);
+    /**
+    *	@brief The text cut to max_width pixels in the current font, ending in "." when it was cut
+    */
+    String fit(const String& text, int max_width);
+    /**
+    *	@brief Draws text in the current font over up to max_lines lines of max_width pixels, breaking
+    *   between words; the last line is cut with fit()
+    */
+    void draw_wrapped(int x, int y, int max_width, int line_height, int max_lines, const String& text);
     /**
     *	@brief enables / disables the screen background LED
     *	@return true 

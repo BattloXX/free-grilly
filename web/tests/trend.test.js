@@ -99,6 +99,24 @@ test("thin keeps points that touch a gap in the older half even at an odd index"
   ]);
 });
 
+test("thin still shrinks the series when gaps are frequent", () => {
+  // A probe that flaps every other sample: every value borders a gap
+  const points = Array.from({ length: 20 }, (_, i) => ({ t: i, c: i % 2 ? null : i }));
+  Trend.thin(points, 16);
+  assert.ok(points.length <= 16, "length " + points.length);
+  assert.deepEqual(points.slice(-10), Array.from({ length: 10 }, (_, i) => ({ t: 10 + i, c: (10 + i) % 2 ? null : 10 + i })));
+});
+
+test("append keeps a flapping probe's series under the cap", () => {
+  const points = [];
+  let t = 0;
+  for (let i = 0; i < 6000; i++) {
+    t += 30001;   // every sample arrives after a gap, so each append adds a gap marker too
+    Trend.append(points, i, t);
+  }
+  assert.ok(points.length <= 4320, "length " + points.length);
+});
+
 test("version starts at 0 and bumps when a status appends a point", () => {
   global.Api = { get: async () => ({ probes: [] }) };
   delete require.cache[require.resolve("../js/trend.js")];
@@ -201,4 +219,50 @@ test("load retries once after a failure, but not a second time", (t) => {
       global.Api = undefined;
       t.mock.timers.reset();
     });
+});
+
+test("a load that succeeds before the retry cancels the retry", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let calls = 0;
+  let fail = true;
+  global.Api = { get: async () => { calls++; if (fail) throw new Error("offline"); return { probes: [] }; } };
+  delete require.cache[require.resolve("../js/trend.js")];
+  const FreshTrend = require("../js/trend.js");
+
+  return FreshTrend.load()
+    .then(() => {
+      assert.equal(calls, 1);
+      fail = false;
+      return FreshTrend.load();   // e.g. the page became visible again
+    })
+    .then(() => {
+      assert.equal(calls, 2);
+      t.mock.timers.tick(5000);
+      return new Promise((resolve) => setImmediate(resolve));
+    })
+    .then(() => {
+      assert.equal(calls, 2);   // the queued retry is no longer needed
+      global.Api = undefined;
+      t.mock.timers.reset();
+    });
+});
+
+test("csv has a header with the name and unit, one decimal, and empty gaps", () => {
+  const t = new Date(2026, 10, 22, 14, 5, 30).getTime();
+  const text = Trend.csv([{ t, v: 71.44 }, { t: t + 10000, v: null }, { t: t + 20000, v: 72 }], "celcius", 'Mom\'s "roast"');
+  assert.equal(text, '"Time","Mom\'s ""roast"" (°C)"\r\n2026-11-22 14:05:30,71.4\r\n2026-11-22 14:05:40,\r\n2026-11-22 14:05:50,72.0\r\n');
+  assert.match(Trend.csv([], "fahrenheit", "Grill"), /^"Time","Grill \(°F\)"\r\n$/);
+});
+
+test("csvName is a safe file name with the date and time", () => {
+  const t = new Date(2026, 10, 22, 9, 7).getTime();
+  assert.equal(Trend.csvName("Pulled pork", t), "grilly-plus-pulled-pork-2026-11-22-0907.csv");
+  assert.equal(Trend.csvName("Crème brûlée!", t), "grilly-plus-creme-brulee-2026-11-22-0907.csv");
+  assert.equal(Trend.csvName("***", t), "grilly-plus-probe-2026-11-22-0907.csv");
+});
+
+test("csv keeps a name that looks like a formula as text", () => {
+  assert.match(Trend.csv([], "celcius", '=HYPERLINK("x")'), /^"Time","'=HYPERLINK\(""x""\) \(°C\)"/);
+  assert.match(Trend.csv([], "celcius", "-5 probe"), /^"Time","'-5 probe/);
+  assert.match(Trend.csv([], "celcius", "Brisket"), /^"Time","Brisket \(/);
 });
