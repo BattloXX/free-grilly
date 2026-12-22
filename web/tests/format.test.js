@@ -100,9 +100,13 @@ test("off drain formats milliamps, microamps, zero and unknown readings", () => 
   assert.equal(Format.offDrain(45, 30), "45 µA over 30.0 h — good");
   assert.equal(Format.offDrain(0, 1), "0 µA over 1.0 h — good (needs ≥ 12 h off to be meaningful)");
   assert.equal(Format.offDrain(1000, 24), "1.0 mA over 24.0 h — elevated");
-  const unknown = "unknown (need ≥ 1 h off, not charging)";
-  assert.equal(Format.offDrain(-1, 0.5), unknown);
-  assert.equal(Format.offDrain(undefined, undefined), unknown);
-  assert.equal(Format.offDrain(NaN, 24), unknown);
-  assert.equal(Format.offDrain(45, 0.5), unknown);
+});
+
+test("off drain explains why there is no reading", () => {
+  assert.equal(Format.offDrain(-1, 0.5, 1), "unknown — off for 0.5 h, needs ≥ 1 h");
+  assert.equal(Format.offDrain(-1, 10.1, -3), "not measurable — gauge reads 3 mAh more after 10.1 h off (charged, or drain too small)");
+  assert.equal(Format.offDrain(-1, 10.1, 2), "unknown — charging when switched on after 10.1 h off");
+  assert.equal(Format.offDrain(-1, 0, 0), "not measured yet");
+  assert.equal(Format.offDrain(undefined, undefined), "not measured yet");
+  assert.equal(Format.offDrain(NaN, 24), "not measured yet");
 });

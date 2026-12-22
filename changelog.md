@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 26.12.22
+Not yet hardware-tested.
+
+### Fixes
+- Drain while off no longer mistakes the fuel gauge's state right after waking for charging
+- About says why there is no drain reading (off too short, charging, or the gauge reads higher than before) instead of always "need ≥ 1 h off, not charging"
+- Switching off for less than an hour keeps the last valid drain measurement
+
 ## 26.12.20
 ### New
 - Loxone HTTP/UDP and retained MQTT flat state, MQTT commands, optional full JSON, and authenticated remote power off with offline announcements

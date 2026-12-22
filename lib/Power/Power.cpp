@@ -251,6 +251,13 @@ bool pwr::setScreenBrightness(int brightness) {
 
 namespace {
     constexpr uint32_t OFF_DRAIN_MAGIC = 0x4F444E31;
+
+    void save_off_drain() {
+        config::settings_storage.putInt("od_ua", grill::off_drain_ua);
+        config::settings_storage.putUInt("od_s", grill::off_seconds);
+        config::settings_storage.putInt("od_mah", grill::off_capacity_drop_mah);
+        config::settings_storage.putUInt("od_wk", grill::off_wakes_ignored);
+    }
 }
 
 void pwr::record_off_drain() {
@@ -266,9 +273,15 @@ void pwr::record_off_drain() {
     grill::off_drain_magic = OFF_DRAIN_MAGIC;
 }
 
-// Called only by the battery task after a fresh, successful read on an accepted deep-sleep wake.
+// Called only by the battery task after a successful read, once the charging state is settled, on an accepted deep-sleep wake.
 void pwr::evaluate_off_drain() {
     if (grill::off_drain_magic != OFF_DRAIN_MAGIC) {
+        // Nothing was recorded at switch-off: don't keep showing the result of an earlier off period
+        grill::off_drain_ua = -1;
+        grill::off_seconds = 0;
+        grill::off_capacity_drop_mah = 0;
+        grill::off_wakes_ignored = 0;
+        save_off_drain();
         return;
     }
     timeval now{};
@@ -277,14 +290,15 @@ void pwr::evaluate_off_drain() {
         static_cast<uint16_t>(grill::battery_remaining_mah.load()),
         time_ok ? int64_t(now.tv_sec) - grill::time_off : -1, grill::battery_charging);
     grill::off_drain_magic = 0;
+    // Switching off and on again briefly must not wipe the last good measurement
+    if (!result.valid && result.off_seconds < 3600 && grill::off_drain_ua >= 0) {
+        return;
+    }
     grill::off_drain_ua = result.valid ? result.drain_ua : -1;
     grill::off_seconds = result.off_seconds;
     grill::off_capacity_drop_mah = result.capacity_drop_mah;
     grill::off_wakes_ignored = grill::sleep_wakes_ignored - grill::sleep_wakes_ignored_at_off;
-    config::settings_storage.putInt("od_ua", grill::off_drain_ua);
-    config::settings_storage.putUInt("od_s", grill::off_seconds);
-    config::settings_storage.putInt("od_mah", grill::off_capacity_drop_mah);
-    config::settings_storage.putUInt("od_wk", grill::off_wakes_ignored);
+    save_off_drain();
 }
 
 bool pwr::shutdown(void) {
