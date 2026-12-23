@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 
 MAX_GZIP_BYTES = 50 * 1024
 
@@ -21,6 +22,12 @@ try:
 except NameError:
     PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     RUNNING_IN_PLATFORMIO = False
+
+sys.path.insert(0, os.path.join(PROJECT_DIR, "tools"))
+from translate_web import language, translated  # noqa: E402
+
+if RUNNING_IN_PLATFORMIO and language() == "en":
+    env.Append(CPPDEFINES=["GRILLY_LANG_EN"])  # noqa: F821 - the grill's screen, lib/DisplayText
 
 
 def read(folder, name):
@@ -94,6 +101,7 @@ def build():
     if not os.path.isdir(web_dir):
         raise SystemExit("build_web: web/ folder not found")
 
+    web_dir = translated(web_dir)   # i18n/, German unless GRILLY_LANG=en
     page = inline_page(web_dir).encode("utf-8")
     data = gzip.compress(page, compresslevel=9, mtime=0)
     if len(data) > MAX_GZIP_BYTES:
