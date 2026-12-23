@@ -4,6 +4,7 @@
 
 ### Fixes
 - `GET /api/events` no longer crashes the grill: the status outgrew the stream's fixed 3000 byte buffer in 26.12.23. The buffer now follows the size of the status buffer
+- Settings no longer shows every hint twice
 - About counts a drain-while-off measurement as meaningful from 10 hours off instead of 12
 
 ## 26.12.23

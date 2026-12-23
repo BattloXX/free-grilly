@@ -266,14 +266,7 @@ const Settings = (() => {
         if (force || document.activeElement !== input) input.checked = !!s[field.key];
         if (field.key === "beep_enabled") dimBeepRows(input.checked);
       }, saver });
-      const wrapper = row(field, input);
-      if (field.hint) {
-        const hint = document.createElement("p");
-        hint.className = "hint";
-        hint.textContent = field.hint;
-        wrapper.append(hint);
-      }
-      return wrapper;
+      return row(field, input);
     }
 
     if (field.type === "stepper") {
@@ -282,14 +275,7 @@ const Settings = (() => {
         min: field.min, max: field.max, label: field.label, suffix: field.suffix || "", onChange: (value) => send(value),
       });
       controls.push({ set: (s, force) => { if (force || !Controls.isEditing(holder)) stepper.set(s[field.key]); }, saver });
-      const wrapper = row(field, holder);
-      if (field.hint) {
-        const hint = document.createElement("p");
-        hint.className = "hint";
-        hint.textContent = field.hint;
-        wrapper.append(hint);
-      }
-      return wrapper;
+      return row(field, holder);
     }
 
     // segmented
