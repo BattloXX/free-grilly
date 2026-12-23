@@ -12,10 +12,13 @@ namespace {
     WiFiClient events_client;
     unsigned long events_last_sent = 0;
 
-    // "data: " + the GET /api/grill json (at most config::json_buffer_size) + "\n\n"
-    char events_frame[6 + 3000 + 2];
+    // "data: " + the GET /api/grill json (at most config::json_buffer_size) + "\n\n". Sized from
+    // json_buffer_size and only held while a client is connected, so it follows the status buffer
+    // (a fixed 3000 bytes overflowed once that grew to 6 KB) and costs no heap otherwise.
+    char* events_frame = nullptr;
 
     bool send_events_frame(){
+        if(events_frame == nullptr){ return false; }
         memcpy(events_frame, "data: ", 6);
         config::json_handler.load_json_status(events_frame + 6);
         size_t json_length = strlen(events_frame + 6);
@@ -28,6 +31,8 @@ namespace {
     void stop_events_client(){
         events_client.stop();
         events_last_sent = 0;
+        free(events_frame);
+        events_frame = nullptr;
     }
 }
 
@@ -36,6 +41,12 @@ void get_api_events(){
     stop_events_client();
     events_client = web::webserver.client();
     events_client.setTimeout(1); // WiFiClient uses seconds in this framework version.
+    events_frame = (char*)malloc(6 + config::json_buffer_size + 2);
+    if(events_frame == nullptr){
+        Serial.println("Events: not enough memory for the frame buffer");
+        stop_events_client();
+        return;
+    }
 
     static const char headers[] =
         "HTTP/1.1 200 OK\r\n"

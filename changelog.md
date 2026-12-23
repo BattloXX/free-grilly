@@ -1,5 +1,13 @@
 # Changelog (firmware only)
 
+## 26.12.23.1
+Fixes a crash in 26.12.23. Install it from Settings > Firmware updates.
+
+### Fixes
+- `GET /api/events` no longer crashes the grill: the status outgrew the stream's fixed 3000 byte buffer in 26.12.23. The buffer now follows the size of the status buffer
+- Settings no longer shows every hint twice
+- About counts a drain-while-off measurement as meaningful from 10 hours off instead of 12
+
 ## 26.12.23
 Merged with upstream Grilly+ 2026-12-21.1. Not yet hardware-tested. Install it from Settings > Firmware updates with the `-ota.bin` file.
 
