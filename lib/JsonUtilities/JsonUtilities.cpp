@@ -10,6 +10,7 @@
 #include "Grill.h"
 #include "GrillConfig.h"
 #include "JsonUtilities.h"
+#include "Network.h"
 #include "NotifyEvents.h"
 #include "Probe.h"
 #include "Resume.h"
@@ -288,6 +289,7 @@ void JsonUtilities::load_json_status(char *buffer){
     jsondoc["wifi_ssid"]          = config::wifi_ssid;
     jsondoc["wifi_ip"]            = grill::wifi_ip;
     jsondoc["wifi_signal"]        = WiFi.RSSI();
+    jsondoc["wifi_bssid"]         = grill::wifi_connected ? WiFi.BSSIDstr() : String();
     jsondoc["local_ap_ssid"]      = config::local_ap_ssid;
     jsondoc["local_ap_ip"]        = config::local_ap_ip;
     jsondoc["temperature_unit"]   = config::temperature_unit;
@@ -1092,6 +1094,7 @@ void JsonUtilities::load_json_wifiscan(char* buffer){
 
     Serial.println("Starting WIFI scan");
 
+    stop_roaming_scan();
     int scanned_networks = WiFi.scanNetworks();
 
     if (scanned_networks == 0) {

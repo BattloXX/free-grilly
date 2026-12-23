@@ -1,5 +1,10 @@
 # Changelog (firmware only)
 
+## Unreleased
+
+### New
+- With several access points for the same WiFi network, the grill moves to the strongest one. It used to stay on the first one it found until the connection broke. With a weak signal it looks after a minute and then less and less often (at most every 10 minutes), with a good signal not at all, and it only moves for a clear gain. Moving takes a few seconds; it waits while an alarm sounds, a notification is being sent or someone is on the hotspot. `wifi_bssid` in `/api/grill` shows the access point
+
 ## 26.12.23.2
 Fixes restarts with MQTT in 26.12.23 and 26.12.23.1. **On those versions install this update from a file** (`-ota.bin`) or with the Android app.
 

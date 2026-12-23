@@ -210,6 +210,10 @@ components:
           type: string
           example: my-home-wifi
           description: The name of the wifi network that the grill is connected to
+        wifi_bssid:
+          type: string
+          example: A4:2B:B0:12:34:56
+          description: The access point the grill is connected to, empty when not connected. Changes when it roams.
         wifi_signal:
           type: integer
           example: -61
