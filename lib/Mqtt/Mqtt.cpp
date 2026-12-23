@@ -267,6 +267,20 @@ bool Mqtt::connect_once(){
     return true;
 }
 
+void Mqtt::set_low_memory(bool low){
+    if(low == low_memory){ return; }
+    if(low){
+        free(mqtt_json_buffer);
+        mqtt_json_buffer = nullptr;
+        setBufferSize(512);     // enough for the flat values and short commands
+    } else {
+        if(!setBufferSize(config::mqtt_buffer_size)){ return; }     // tried again on the next loop
+        if(mqtt_json_buffer == nullptr){ mqtt_json_buffer = (char*)malloc(MQTT_JSON_BUFFER_SIZE); }
+        if(mqtt_json_buffer == nullptr){ return; }
+    }
+    low_memory = low;
+}
+
 void Mqtt::publish_flat(const Snapshot& s){
     char topic[160];
     flat_state.changed(s, millis(), [&](const FlatValue& v){

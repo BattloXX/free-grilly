@@ -10,6 +10,7 @@ class Mqtt : public PubSubClient{
 private:
     FlatState flat_state;
     String base_topic;
+    bool low_memory = false;
     String client_name              = "";
 
     // PubSubClient keeps the pointer it gets in setServer, so the host has to live as long as the client
@@ -42,6 +43,9 @@ public:
 
     void setup(String mqtt_broker, int mqtt_port = 1883);
 
+    // Gives the two message buffers (12 KB) back while an HTTPS connection needs the memory. Until it is
+    // called with false again only the flat values go out. Mqtt task only.
+    void set_low_memory(bool low);
     void publish_flat(const Snapshot& snapshot);
     void publish_offline();
     void publish_grill();

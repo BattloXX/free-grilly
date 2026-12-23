@@ -93,4 +93,4 @@ This process will replace the original firmware on your Grilleye Max.
 
 ## Updating later
 
-You only need USB for the first install. After that, update from the web app: **Settings**, then **Firmware updates**. Install a new release straight from GitHub, or install a downloaded `-ota.bin` file under **Install from a file**. See [Updating the firmware](../README.md#updating-the-firmware) in the README.
+You only need USB for the first install. After that, update from the web app: **Settings**, then **Firmware updates**. Install the downloaded `-ota.bin` file under **Install from a file**. See [Updating the firmware](../README.md#updating-the-firmware) in the README.

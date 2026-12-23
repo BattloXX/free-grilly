@@ -1077,7 +1077,7 @@ void JsonUtilities::load_json_info(char* buffer){
     JsonArray capabilities = jsondoc["capabilities"].to<JsonArray>();
     for (const char* capability : {"history", "eta", "clear_history", "alarm_mute", "alarm_probes",
                                    "alarm_probe_mute", "calibration_offset", "diagnostics", "ota_upload",
-                                   "cook_session", "power_saving", "auto_off", "github_update", "admin_reset",
+                                   "cook_session", "power_saving", "auto_off", "admin_reset",
                                    "timers", "steps"}) {
         capabilities.add(capability);
     }

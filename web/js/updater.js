@@ -277,6 +277,7 @@
       '</div>' +
       '<p class="notice" role="status" data-reset-notice></p>' +
       '</div>' +
+      '<div hidden>' +     // not in this fork: the grill has too little memory for the connection to GitHub
       '<h3 class="subheading first">Update from GitHub</h3>' +
       '<p class="update-status" role="status" data-gh-status>Not checked yet</p>' +
       '<p class="update-notes"><a data-gh-notes target="_blank" rel="noopener" hidden>What&#39;s new in this release</a></p>' +
@@ -286,7 +287,8 @@
       '<button type="button" class="link-button" data-gh-check>Check now</button>' +
       '</div>' +
       '<p class="notice" role="status" data-gh-notice></p>' +
-      '<h3 class="subheading">Install from a file</h3>' +
+      '</div>' +
+      '<h3 class="subheading first">Install from a file</h3>' +
       '<label class="field"><span>Firmware file</span><input type="file" accept=".bin" data-file></label>' +
       '<p class="hint">Use the grilly-plus-…-ota.bin file from the releases page.</p>' +
       '<button type="button" class="button primary" data-update disabled>Install</button>' +
@@ -368,7 +370,6 @@
     authField.hidden = !isSet;
     if (!isSet && !resetPanel.hidden) closeReset();
     resetStart.hidden = !isSet || !resetPanel.hidden;
-    if (!busy) loadLatest();
   }
 
   Settings.addCard({ id: "updates", build, fill });

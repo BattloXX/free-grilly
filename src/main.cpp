@@ -178,10 +178,6 @@ void setup() {
         }
     }
 
-    // An install from GitHub asked for a restart into the update mode. It runs before any other task
-    // or the web server starts, because the download needs the memory they use. Never returns then.
-    updater::run_update_mode_if_requested();
-
     // A cook that was going before the restart: its alarm flags come back now, its graph once the
     // probes task knows how long the grill was off (see decide_resume())
     grill_clock::begin();
@@ -250,7 +246,9 @@ void setup() {
     xTaskCreatePinnedToCore(task_webserver, "Webserver", task::webserverStackSize, NULL, 1, &task::webserverTask, 1);
     xTaskCreatePinnedToCore(task_mqtt, "Mqtt", task::mqttStackSize, NULL, 1, &task::mqttTask, 1);
     xTaskCreatePinnedToCore(task_opengrill, "Opengrill", task::opengrillStackSize, NULL, 1, &task::opengrillTask, 1);
+#ifdef GRILLY_STACK_MONITOR     // only logs to serial, and its stack is 4 KB the HTTPS connections need
     xTaskCreatePinnedToCore(task_stackmonitor, "StackMonitor", task::stackmonitorStackSize, NULL, 1, &task::stackmonitorTask, 1);
+#endif
 }
 
 // ***********************************
@@ -282,7 +280,6 @@ void task_webserver(void* pvParameters) {
             last_power_saving_check = millis();
             loop_power_saving();
         }
-        updater::tick();
         delay(2);
     }
 }
@@ -438,16 +435,18 @@ void task_mqtt(void* pvParameters) {
         }
 
         if(integration_stopping()){ integration_tick(); delay(10); continue; }
+        const bool low_memory = tls::busy();    // an HTTPS connection needs what the messages use
+        if(mqtt_broker != ""){ config::mqtt_client.set_low_memory(low_memory); }
         if(mqtt_broker != "" && config::mqtt_client.connected()){
             config::mqtt_client.loop();
-            config::mqtt_client.publish_requested();
+            if(!low_memory){ config::mqtt_client.publish_requested(); }
 
             unsigned long now = millis();
-            if (now - last_mqtt_publish_time >= mqtt_publish_interval_ms) {
+            if (now - last_mqtt_publish_time >= mqtt_publish_interval_ms && !low_memory) {
                 last_mqtt_publish_time = now;
                 config::mqtt_client.publish_grill();
             }
-        } else if(mqtt_broker != "" && grill::wifi_connected
+        } else if(mqtt_broker != "" && grill::wifi_connected && !low_memory
                   && (connect_now || millis() - last_connect_attempt >= reconnect_delay_ms)){
             connect_now = false;
             last_connect_attempt = millis();
