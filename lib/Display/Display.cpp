@@ -20,9 +20,10 @@
 #include "Power.h"
 #include "ScreenGate.h"
 #include "SharedLock.h"
+#include "TranslatedScreen.h"
 
 
-U8G2_ST7565_64128N_F_4W_SW_SPI screen(U8G2_R2, /* clock=*/ gpio::lcd_sck, /* data=*/ gpio::lcd_mosi, /* cs=*/ gpio::lcd_cs, /* dc=*/ gpio::lcd_dc, /* reset=*/ gpio::lcd_rst);
+TranslatedScreen<U8G2_ST7565_64128N_F_4W_SW_SPI> screen(U8G2_R2, /* clock=*/ gpio::lcd_sck, /* data=*/ gpio::lcd_mosi, /* cs=*/ gpio::lcd_cs, /* dc=*/ gpio::lcd_dc, /* reset=*/ gpio::lcd_rst);
 bool is_critical_battery_flash          = false;
 bool screen_initialized                 = false;
 ScreenGate screen_gate;                         // display_update is called by the screen and the button task

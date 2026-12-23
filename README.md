@@ -461,3 +461,12 @@ Grilly+ is released under the [MIT License](https://opensource.org/licenses/MIT)
 - Updating from GitHub on the grill itself is taken out: the secure connection needs more memory than is left next to MQTT and Loxone. The code is still there but not used, to keep upstream merges simple
 - [Loxone integration](docs/loxone.md) (HTTP, UDP, MQTT flat state, remote power off)
 - Power saving, auto-off and the drain-while-off measurement, `GET /api/events` (SSE) and `POST /api/probes/{N}/alarm/mute`: see [changelog.md](changelog.md) and [openapi.yaml](docs/openapi.yaml)
+
+### German texts
+
+`web/` and `lib/Display` stay English and the same as upstream, so upstream merges don't touch the translation:
+
+- Web app: `i18n/de.json`, put in at build time by `tools/translate_web.py`
+- Grill's screen: `lib/DisplayText/DisplayText.cpp`
+
+After an upstream merge run `python3 tools/translate_web.py --check`. It lists the new English texts and the translations that are no longer used. A text without a translation shows in English. `GRILLY_LANG=en pio run` builds the English firmware.
