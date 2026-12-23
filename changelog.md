@@ -1,9 +1,18 @@
 # Changelog (firmware only)
 
-## Unreleased
+## 26.12.23.2
+Fixes restarts with MQTT in 26.12.23 and 26.12.23.1. **On those versions install this update from a file** (`-ota.bin`) or with the Android app.
 
 ### New
 - The web app and the grill's screen are in German. The sources stay English: the texts are translated at build time from `i18n/de.json` and `lib/DisplayText`. `GRILLY_LANG=en` builds the English firmware
+- With several access points for the same WiFi network, the grill moves to the strongest one. It used to stay on the first one it found until the connection broke. With a weak signal it looks after a minute and then less and less often (at most every 10 minutes), with a good signal not at all, and it only moves for a clear gain. Moving takes a few seconds; it waits while an alarm sounds, a notification is being sent or someone is on the hotspot. `wifi_bssid` in `/api/grill` shows the access point
+
+### Fixes
+- With MQTT set up, the grill no longer restarts when memory is short, like during the update check 30 seconds after connecting. The flat MQTT and Loxone values asked for several KB every second and a refused request ended in a restart; they no longer use the heap
+- Notifications get about 16 KB more memory for their secure connection: MQTT gives its message buffers back while one is open, and a task that only logged to serial is gone
+
+### Changes
+- Updating from GitHub on the grill itself is taken out (card in Settings, daily check, `/api/update/latest`, `/check` and `/install`). The connection needs more memory than the grill has left. Installing a file and updating with the Android app work as before
 
 ## 26.12.23.1
 Fixes a crash in 26.12.23. Install it from Settings > Firmware updates.

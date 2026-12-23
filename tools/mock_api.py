@@ -328,7 +328,7 @@ def grill():
         "uptime_seconds": int(time.time() - START), "cook_session": {"id": "c-1a2b3c4d-0001"},
         "clock_known": CLOCK_KNOWN, "resumed_off_s": RESUMED_OFF_S,
         "wifi_connected": True, "wifi_ssid": SETTINGS["wifi_ssid"],
-        "wifi_ip": "192.168.1.50", "wifi_signal": -58,
+        "wifi_ip": "192.168.1.50", "wifi_signal": -58, "wifi_bssid": "A4:2B:B0:12:34:56",
         "local_ap_ssid": SETTINGS["local_ap_ssid"], "local_ap_ip": SETTINGS["local_ap_ip"], "temperature_unit": SETTINGS["temperature_unit"],
         "timers": timers_status(),
         "alarm_sounding": ALARM_SOUNDING,
@@ -679,7 +679,7 @@ def handle(method, path, body, headers=None, query=""):
     if method == "GET" and path == "/api/info":
         capabilities = ["history", "eta", "clear_history", "alarm_mute", "alarm_probes",
                         "alarm_probe_mute", "calibration_offset", "diagnostics", "ota_upload", "cook_session", "power_saving",
-                        "github_update", "admin_reset", "timers", "steps"]
+                        "admin_reset", "timers", "steps"]
         if ADMIN_PASSWORD:
             capabilities.append("ota_auth")
         return 200, {

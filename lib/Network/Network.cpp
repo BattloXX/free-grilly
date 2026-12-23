@@ -172,6 +172,9 @@ bool connect_to_wifi()
     Serial.println("");
 
     Serial.printf("Connecting to wifi SSID: %s \n", wifi_ssid.c_str());
+    // The strongest access point with this name instead of the first one found, also when reconnecting
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
     WiFi.begin(wifi_ssid.c_str(), wifi_password.c_str());
 
     unsigned long startAttempt = millis();

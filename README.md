@@ -39,8 +39,6 @@ Grilly+ is a fork of [Free-Grilly](https://github.com/epiecs/free-grilly) by [Ep
   - [Restarts](#restarts)
   - [Probes and alarms](#probes-and-alarms)
 - [Updating the firmware](#updating-the-firmware)
-  - [From GitHub (recommended)](#from-github-recommended)
-  - [From a file](#from-a-file)
 - [Admin password](#admin-password)
   - [Forgot the admin password?](#forgot-the-admin-password)
 - [Supported probes](#supported-probes)
@@ -64,7 +62,7 @@ Grilly+ is a fork of [Free-Grilly](https://github.com/epiecs/free-grilly) by [Ep
 | 📱 **A real app, in your browser** | One card per probe with a live graph of the whole cook. Tap a card to set a name, a target temperature or a range. Works on any phone or computer, in dark or light mode. Nothing to install. |
 | ⏱️ **Know when it's done** | Grilly+ watches how fast each probe heats up and tells you when it'll reach its target: "ready in ~1h 20m" in the app, "in 1:20" on the grill's own screen. During the stall it says so instead of guessing. |
 | 🔔 **Alarms that make sense** | It beeps when food is ready or the grill leaves its range, and sends a Telegram, ntfy or Pushover message (or calls your webhook) when you're away from it. Mute it from your phone, and the app shows which probe went off. The probe's label blinks on the grill too. |
-| 🔄 **Updates with one tap** | The grill checks GitHub for new releases once a day. Tap **Install**, and a minute later it runs the new version. Every download is checksum-verified, and a failed update leaves the old version running. |
+| 🔄 **Easy updates** | Download the new release and install it in the web app, or let the Android app do it. A failed update leaves the old version running. |
 | 🏠 **Plays well with your smart home** | Shows up in Home Assistant by itself over MQTT, plus a documented local REST API. |
 | 🔒 **Yours, and only yours** | No cloud. An admin password protects updates, the hotspot gets its own password, and a forgotten admin password can be reset with a code from the grill's screen. |
 
@@ -75,7 +73,6 @@ Grilly+ is a fork of [Free-Grilly](https://github.com/epiecs/free-grilly) by [Ep
 <p align="center">
   <img src="docs/screenshots/app_grill_phone_dark.png" alt="Grill view on a phone" width="250">
   <img src="docs/screenshots/app_editor_phone_dark.png" alt="Probe editor on a phone" width="250">
-  <img src="docs/screenshots/app_update_phone_dark.png" alt="Updating from GitHub on a phone" width="250">
 </p>
 
 <img src="docs/screenshots/app_editor_desktop_dark.png" alt="Probe editor with the temperature chart on a desktop" width="100%">
@@ -94,7 +91,6 @@ Grilly+ is a fork of [Free-Grilly](https://github.com/epiecs/free-grilly) by [Ep
     <td align="center"><img src="docs/screenshots/device_eight_probes.png" alt="Eight probes" width="260"><br><sub>Five to eight probes, with a thermometer per target</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/device_update.png" alt="Update mode" width="260"><br><sub>Installing an update from GitHub</sub></td>
     <td align="center"><img src="docs/screenshots/device_reset_code.png" alt="Admin password reset code" width="260"><br><sub>The code for resetting a forgotten admin password</sub></td>
   </tr>
 </table>
@@ -132,7 +128,7 @@ Grilly+ is a fork of [Free-Grilly](https://github.com/epiecs/free-grilly) by [Ep
 - Works on phones and desktops, in a dark or light theme that follows your device.
 
 ### Updates and security
-- **Update from GitHub** with one tap, or **install from a file**. See [Updating the firmware](#updating-the-firmware).
+- **Install updates from a file** in the web app. See [Updating the firmware](#updating-the-firmware).
 - **Admin password** to protect firmware updates, with a reset code on the grill's screen if you forget it.
 - **Generated hotspot password** on new and factory-reset grills, shown on the Info screen, so the grill's own WiFi isn't open to anyone in range. Grills upgraded from an older version keep the hotspot password they had.
 - Passwords are never sent back by the API, and web pages on other sites can't change your settings or push firmware.
@@ -140,6 +136,7 @@ Grilly+ is a fork of [Free-Grilly](https://github.com/epiecs/free-grilly) by [Ep
 ### Connectivity
 - **Two ways in:** the grill's own hotspot (`http://192.168.200.10`) and your home WiFi.
 - **Find it by name:** `http://grilly-plus-xxxxxxxx.local`, on both networks. The exact name is on the Info screen and the About page. (Some Android browsers don't resolve `.local` names; the IP address always works.)
+- **Roaming.** With several access points for the same WiFi network, the grill moves to the strongest one.
 - **Static IP or DHCP.** A static IP that's missing a gateway falls back to DHCP instead of making the grill unreachable.
 - **MQTT** and a **local REST API**. See [Integrations](#integrations).
 - **Opengrill (experimental):** support for the upcoming Opengrill server by [Epiecs](https://github.com/epiecs). It isn't public yet, so leave the Opengrill setting empty.
@@ -211,19 +208,6 @@ While the app is open, an alarm opens a dialog that says which probe went off an
 
 ## Updating the firmware
 
-### From GitHub (recommended)
-
-1. Open the web app and go to **Settings**, then **Firmware updates**. When a new release is out, it says "*version* is available" and the Settings tab shows a dot. **What's new in this release** opens the release notes on GitHub; **Check now** checks right away instead of waiting for the daily check.
-2. If you set an admin password, enter it under **Current admin password**.
-3. Tap **Install** and confirm. Keep the grill on the charger or above 30 % battery.
-4. The grill restarts into update mode: the screen dims and shows a progress bar. After about a minute it restarts into the new version and the page reloads. If anything goes wrong, it keeps the old version and the app tells you why.
-
-The grill only downloads from this repository's releases, and only installs a file whose size and SHA-256 checksum match what GitHub lists. An interrupted update is safe: the new firmware is written next to the running one and only takes over after a complete, verified write.
-
-**First time:** updating from GitHub arrived in release 26.11.22. On an older version, install 26.11.22 or newer from a file once; after that, every update can come from GitHub.
-
-### From a file
-
 1. Download the latest `grilly-plus-yyyy-mm-dd-ota.bin` from [Releases](https://github.com/BattloXX/free-grilly/releases/latest).
 2. In the web app, go to **Settings**, then **Firmware updates**.
 3. Under **Install from a file**, choose the `-ota.bin` file and press **Update**. If you set an admin password, enter it under **Current admin password** first.
@@ -231,7 +215,7 @@ The grill only downloads from this repository's releases, and only installs a fi
 
 ## Admin password
 
-Set an admin password at the bottom of **Settings**, then **Firmware updates**, so only you can install firmware, from GitHub or from a file. Once it's set, changing or removing it needs the current one (the app asks for it; the API takes it as Basic auth with user `admin`). It can't be changed over MQTT.
+Set an admin password at the bottom of **Settings**, then **Firmware updates**, so only you can install firmware. Once it's set, changing or removing it needs the current one (the app asks for it; the API takes it as Basic auth with user `admin`). It can't be changed over MQTT.
 
 ### Forgot the admin password?
 
@@ -267,7 +251,6 @@ The grill has a local JSON API, documented in [openapi.yaml](docs/openapi.yaml) 
 - `GET /api/grill` and `GET /api/probes`: live status and probe readings, with `eta_seconds` and `eta_rough` per probe; `/api/grill` also has `update_available`.
 - `GET /api/info`: which firmware runs and which features (`capabilities`) it has, for apps and integrations.
 - `GET /api/history` and `POST /api/history/clear`: the temperature history.
-- `GET /api/update/latest`, `POST /api/update/check` and `POST /api/update/install`: updating from GitHub.
 - `POST /api/admin/reset/start`, `/api/admin/reset/cancel` and `/api/admin/reset`: resetting a forgotten admin password with the code from the screen.
 
 ### MQTT
@@ -475,6 +458,7 @@ Grilly+ is released under the [MIT License](https://opensource.org/licenses/MIT)
 
 ## Fork additions
 
+- Updating from GitHub on the grill itself is taken out: the secure connection needs more memory than is left next to MQTT and Loxone. The code is still there but not used, to keep upstream merges simple
 - [Loxone integration](docs/loxone.md) (HTTP, UDP, MQTT flat state, remote power off)
 - Power saving, auto-off and the drain-while-off measurement, `GET /api/events` (SSE) and `POST /api/probes/{N}/alarm/mute`: see [changelog.md](changelog.md) and [openapi.yaml](docs/openapi.yaml)
 

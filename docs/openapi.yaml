@@ -210,6 +210,10 @@ components:
           type: string
           example: my-home-wifi
           description: The name of the wifi network that the grill is connected to
+        wifi_bssid:
+          type: string
+          example: A4:2B:B0:12:34:56
+          description: The access point the grill is connected to, empty when not connected. Changes when it roams.
         wifi_signal:
           type: integer
           example: -61
@@ -241,7 +245,7 @@ components:
         update_available:
           type: string
           example: ""
-          description: Version of a newer GitHub release found by the last update check, empty when there is none. See GET /update/latest.
+          description: Always empty in this fork, which has no update check.
         timers:
           type: array
           description: The running and finished timers, at most 6. They run on the grill and carry on after a restart.
@@ -1332,7 +1336,7 @@ paths:
                     type: array
                     items:
                       type: string
-                      enum: [history, eta, clear_history, alarm_mute, alarm_probes, alarm_probe_mute, calibration_offset, diagnostics, ota_upload, cook_session, power_saving, auto_off, ota_auth, github_update, admin_reset, timers, steps]
+                      enum: [history, eta, clear_history, alarm_mute, alarm_probes, alarm_probe_mute, calibration_offset, diagnostics, ota_upload, cook_session, power_saving, auto_off, ota_auth, admin_reset, timers, steps]
                     description: >
                       history = GET /history; eta = eta_seconds per probe; clear_history = POST /history/clear and
                       MQTT config/clear_history; alarm_mute = POST /alarm/mute and MQTT config/mute; alarm_probes =
@@ -1340,8 +1344,7 @@ paths:
                       off reason, battery millivolts and heap in /grill; ota_upload = POST /update; cook_session = cook id in
                       /grill; auto_off = idle shutdown with countdown; power_saving = power-saving setting; ota_auth = POST /update requires admin auth (only
                       present when admin_password is set); alarm_probe_mute = POST /probes/{probe}/alarm/mute;
-                      github_update = update_available
-                      in /grill and the /update/latest, /update/check and /update/install endpoints;
+
                       admin_reset = POST /admin/reset/start, /admin/reset/cancel and /admin/reset;
                       timers = timers and alarm_timers in /grill, POST /timers and /timers/cancel;
                       steps = steps per probe in /probes, next_step and step_alert in /grill.
@@ -1694,200 +1697,6 @@ paths:
                   error:
                     type: string
                     example: "Sent a test less than 10 seconds ago"
-
-  /update/latest:
-    get:
-      tags:
-        - utility
-      summary: Newest GitHub release and the state of the update check
-      description: >
-        The result of the last check for a newer release on GitHub. Start a check with POST /update/check.
-      responses:
-        '200':
-          description: OK
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  current:
-                    type: string
-                    example: "26.09.28.2"
-                  latest:
-                    type: string
-                    example: "26.10.03"
-                    description: Newest release version, empty when no check has succeeded yet.
-                  available:
-                    type: boolean
-                    example: true
-                    description: True when latest is newer than current.
-                  checked_seconds_ago:
-                    type: integer
-                    example: 1234
-                    description: Seconds since the last successful check, -1 before the first one.
-                  state:
-                    type: string
-                    enum: [idle, checking, error]
-                    example: idle
-                    description: What the updater is doing.
-                  error:
-                    type: string
-                    example: ""
-                    description: Why the last check failed, empty when it worked.
-                  size:
-                    type: integer
-                    example: 1262368
-                    description: Size of the firmware file in bytes.
-                  last_install_error:
-                    type: string
-                    example: ""
-                    description: Why the last install attempt failed, empty when there was none.
-
-  /update/check:
-    post:
-      tags:
-        - utility
-      summary: Check GitHub for a newer release now
-      description: >
-        Starts a check in the background, read the result with GET /update/latest. Allowed once a minute.
-        Needs no admin auth, it only reads from GitHub.
-      requestBody:
-        required: true
-        description: Empty body
-        content:
-          application/json:
-            schema:
-              type: object
-      responses:
-        '202':
-          description: Accepted
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    example: true
-        '415':
-          description: Content-Type was not application/json
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    example: "Content-Type should be application/json"
-        '409':
-          description: The grill isn't connected to WiFi
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    example: "The grill isn't connected to WiFi"
-        '429':
-          description: Checked less than a minute ago
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    example: "Checked less than a minute ago"
-
-  /update/install:
-    post:
-      tags:
-        - utility
-      summary: Install a GitHub release
-      description: >
-        Downloads and installs the given release. The grill answers 202 and restarts into an update mode,
-        which keeps its web server and MQTT off until the update is done or has failed, so expect it to
-        be unreachable for a few minutes. Needs the admin password as basic auth (user admin) when one
-        is set. The password is checked before the body, so a wrong password answers 401 even when the
-        body is invalid too.
-      security:
-        - {}
-        - basicAuth: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [version]
-              properties:
-                version:
-                  type: string
-                  example: "26.10.03"
-      responses:
-        '202':
-          description: Accepted
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    example: true
-        '400':
-          description: Body was not json or has no version
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    example: "Body should be json with a version"
-        '401':
-          description: Wrong admin password
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    example: "Wrong admin password"
-        '409':
-          description: Not the offered version, or no WiFi
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    examples:
-                      - "That version isn't on offer, check for updates again"
-                      - "The grill isn't connected to WiFi"
-        '412':
-          description: Battery below 30 % and not charging
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    example: "Charge the grill first (at least 30 %)"
-        '415':
-          description: Content-Type was not application/json
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    example: "Content-Type should be application/json"
 
   /admin/reset/start:
     post:
