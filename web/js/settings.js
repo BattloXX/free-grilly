@@ -99,9 +99,9 @@ const Settings = (() => {
   let updateVersion = "";   // from the grill status, which the poll keeps current
 
   // Card ids per desktop column, and the single-column order on phones
-  const LAYOUT = [["grill", "alarms", "notify", "display", "power", "updates"], ["presets", "network", "browser", "mqtt", "opengrill"]];
-  const PHONE_ORDER = ["grill", "alarms", "presets", "notify", "browser", "display", "power", "network", "mqtt", "opengrill", "updates"];
-  const FOLDED = ["network", "mqtt", "opengrill", "browser"];   // fold shut on every visit, to keep the page short
+  const LAYOUT = [["grill", "alarms", "notify", "display", "power", "updates"], ["presets", "network", "browser", "mqtt", "loxone", "opengrill"]];
+  const PHONE_ORDER = ["grill", "alarms", "presets", "notify", "browser", "display", "power", "network", "mqtt", "loxone", "opengrill", "updates"];
+  const FOLDED = ["network", "mqtt", "loxone", "opengrill", "browser"];   // fold shut on every visit, to keep the page short
   const footers = {};       // card id -> { build(), fill(settings) }, below the card's fields
 
   // card: { id, build(), fill(settings) }, id as used in LAYOUT
