@@ -1,5 +1,10 @@
 # Changelog (firmware only)
 
+## Unreleased
+
+### Fixes
+- The Loxone card (Miniserver address and UDP port) shows in Settings. It was built but never put on the page
+
 ## 26.12.23.2
 Fixes restarts with MQTT in 26.12.23 and 26.12.23.1. **On those versions install this update from a file** (`-ota.bin`) or with the Android app.
 
