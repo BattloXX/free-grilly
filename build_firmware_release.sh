@@ -17,15 +17,37 @@ else
   exit 1
 fi
 
+# esptool may be installed in PlatformIO's own Python
+PATH="$PATH:$HOME/.platformio/penv/bin:$HOME/.platformio/penv/Scripts"
+if ! command -v esptool >/dev/null 2>&1; then
+  echo "esptool not found, install it with: pip install esptool" >&2
+  exit 1
+fi
+
+# Today's version, or the next free one (.1, .2) when it is already released: a release has a tag
+# on GitHub. A build that isn't released yet keeps its version, so building it again is fine.
+version=$(date +%y.%m.%d)
+name=$(date +%Y-%m-%d)
+tags=$(git ls-remote --tags origin)
+suffix=""
+number=0
+while grep -q "refs/tags/${version}${suffix}\$" <<< "$tags"; do
+  number=$((number + 1))
+  suffix=".$number"
+done
+version="$version$suffix"
+name="$name$suffix"
+echo "Building release $version"
+
 # Bump the version in settings.h
 search="^    String grill_firmware_version.*"
-replace="    String grill_firmware_version       = \"$(date +%y.%m.%d)\";"
+replace="    String grill_firmware_version       = \"$version\";"
 
 # -i.bak works with both GNU sed (Linux, Git Bash) and BSD sed (macOS), plain -i "" is BSD only
 sed -i.bak "s#${search}#${replace}#" src/Settings.h
 rm src/Settings.h.bak
 
-if ! grep -q "grill_firmware_version       = \"$(date +%y.%m.%d)\";" src/Settings.h; then
+if ! grep -q "grill_firmware_version       = \"$version\";" src/Settings.h; then
   echo "Version bump in src/Settings.h failed" >&2
   exit 1
 fi
@@ -34,10 +56,10 @@ fi
 "$platformio" run
 
 # Copy ota update
-cp .pio/build/esp32dev/firmware.bin dist/grilly-plus-$(date +%Y-%m-%d)-ota.bin
+cp .pio/build/esp32dev/firmware.bin dist/grilly-plus-$name-ota.bin
 
 # Build full flash firmware including partitions, bootloader,...
-esptool --chip esp32 merge-bin -o dist/grilly-plus-$(date +%Y-%m-%d)-full.bin \
+esptool --chip esp32 merge-bin -o dist/grilly-plus-$name-full.bin \
   --flash-mode dio --flash-size 4MB \
   0x1000 .pio/build/esp32dev/bootloader.bin \
   0x8000 .pio/build/esp32dev/partitions.bin \
@@ -45,11 +67,10 @@ esptool --chip esp32 merge-bin -o dist/grilly-plus-$(date +%Y-%m-%d)-full.bin \
   0x10000 .pio/build/esp32dev/firmware.bin
 
 # How to release
-# - Commit all code with correct commit comments
-# - run ./build_firmware_release.sh
-# - update changelog.md
-# - commit the updated src with version bump, changelog and new dist
-# - run git log to get the latest git commit hash
-# - git tag -a yy.mm.dd <git log hash>
-# - git push --tags
-# - prep release on github
+# - On a branch release-yy.mm.dd: run ./build_firmware_release.sh. It adds .1, .2 to the version for
+#   another release on the same day
+# - Add the release's section to changelog.md
+# - Commit the version bump, changelog and new dist, open a PR whose description is the short
+#   release notes (under ~2000 characters, grills read them)
+# - Merging the PR tags the merge commit and publishes the release with both bins
+#   (.github/workflows/release.yml)

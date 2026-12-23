@@ -8,14 +8,17 @@
 
 #include "Config.h"
 #include "Grill.h"
+#include "HaDiscovery.h"
 #include "JsonUtilities.h"
 #include "Mqtt.h"
 #include "SharedLock.h"
 #include "Loxone.h"
 #include <cmath>
 
-// Set this to config::json_buffer_size, cant do this dynamically
-char mqtt_json_buffer[3000];
+// Allocated once a broker is set and kept from then on, so a grill without MQTT doesn't pay for it
+// and the heap isn't cut up by freeing and allocating it again. Same size as config::json_buffer_size.
+constexpr size_t MQTT_JSON_BUFFER_SIZE = 6144;
+char* mqtt_json_buffer = nullptr;
 
 void Mqtt::setup(String mqtt_broker, int mqtt_port){
 
@@ -31,6 +34,7 @@ void Mqtt::setup(String mqtt_broker, int mqtt_port){
     Mqtt::pub_topic_settings     = topic_prefix + "/settings";
     Mqtt::pub_topic_probes       = topic_prefix + "/probes";
     Mqtt::pub_topic_error        = topic_prefix + "/error";
+    Mqtt::pub_topic_status       = ha::status_topic(topic_prefix.c_str()).c_str();
 
     Mqtt::sub_topic_settings     = topic_prefix + "/config/settings";
     Mqtt::sub_topic_probes       = topic_prefix + "/config/probes";
@@ -39,7 +43,13 @@ void Mqtt::setup(String mqtt_broker, int mqtt_port){
 
     Mqtt::server_host            = mqtt_broker;
     Mqtt::setServer(Mqtt::server_host.c_str(), mqtt_port);
-    Mqtt::setBufferSize(config::mqtt_buffer_size);
+    if(mqtt_broker != ""){
+        Mqtt::setBufferSize(config::mqtt_buffer_size);   // the client's message buffer, 256 bytes until now
+        if(mqtt_json_buffer == nullptr){
+            mqtt_json_buffer = (char*)malloc(MQTT_JSON_BUFFER_SIZE);
+            if(mqtt_json_buffer == nullptr){ Serial.println("MQTT: not enough memory for the message buffer"); }
+        }
+    }
 
     // Needed because otherwise we'd have to use static members
     // https://blog.mbedded.ninja/programming/languages/c-plus-plus/callbacks/#stdfunction-with-stdbind
@@ -48,18 +58,54 @@ void Mqtt::setup(String mqtt_broker, int mqtt_port){
 
 void Mqtt::publish_grill(){
     { SharedLock lock; if(!config::mqtt_json) return; }
+    if(mqtt_json_buffer == nullptr){ return; }
     config::json_handler.load_json_status(mqtt_json_buffer);
     Mqtt::publish(Mqtt::pub_topic_grill.c_str(), mqtt_json_buffer);
 }
 
 void Mqtt::publish_probes(){
+    if(mqtt_json_buffer == nullptr){ return; }
     config::json_handler.load_json_probes(mqtt_json_buffer);
     Mqtt::publish(Mqtt::pub_topic_probes.c_str(), mqtt_json_buffer, true);
 }
 
 void Mqtt::publish_settings(){
+    if(mqtt_json_buffer == nullptr){ return; }
     config::json_handler.load_json_settings(mqtt_json_buffer);
     Mqtt::publish(Mqtt::pub_topic_settings.c_str(), mqtt_json_buffer, true);
+}
+
+void Mqtt::publish_discovery(){
+    if(mqtt_json_buffer == nullptr){ return; }
+    String topic_prefix, uuid, grill_name, firmware;
+    bool enabled, fahrenheit;
+    {
+        SharedLock lock;    // the name, unit and switch can be changed by the web task
+        topic_prefix = config::mqtt_topic + "/" + config::grill_uuid;
+        uuid         = config::grill_uuid;
+        grill_name   = config::grill_name;
+        firmware     = config::grill_firmware_version;
+        enabled      = config::mqtt_ha_discovery;
+        fahrenheit   = config::temperature_unit == "fahrenheit";
+    }
+    const ha::DeviceInput device{topic_prefix.c_str(), uuid.c_str(), grill_name.c_str(), firmware.c_str(), fahrenheit};
+
+    JsonDocument doc;
+    for(size_t i = 0; i < ha::ENTITY_COUNT; i++){
+        std::string topic = ha::config_topic(device, i);
+        if(!enabled){
+            // An empty retained config removes the entity from Home Assistant
+            Mqtt::publish(topic.c_str(), nullptr, 0, true);
+            continue;
+        }
+        ha::config_payload(device, i, doc);
+        size_t length = serializeJson(doc, mqtt_json_buffer, MQTT_JSON_BUFFER_SIZE);
+        Mqtt::publish(topic.c_str(), (const uint8_t*)mqtt_json_buffer, length, true);
+    }
+}
+
+void Mqtt::request_publish_discovery(){
+    Mqtt::discovery_publish_requested = true;
 }
 
 void Mqtt::request_publish_settings(){
@@ -73,6 +119,7 @@ void Mqtt::request_publish_probes(){
 void Mqtt::publish_requested(){
     if(Mqtt::settings_publish_requested.exchange(false)){ Mqtt::publish_settings(); }
     if(Mqtt::probes_publish_requested.exchange(false))  { Mqtt::publish_probes(); }
+    if(Mqtt::discovery_publish_requested.exchange(false)){ Mqtt::publish_discovery(); }
 }
 
 // Rejected config messages are reported on <prefix>/<uuid>/error, otherwise there is no way to see
@@ -130,11 +177,15 @@ void Mqtt::receive_callback(char* topic, byte* payload, unsigned int length){
 
     jsonResult result = {true, ""};
     if(is_mute){
-        // Any payload mutes, same as the grill's button
+        // Any payload mutes, same as the app's mute: the step alerts go too
+        {
+            SharedLock lock;
+            grill::step_alerts.clear();
+        }
         config::alarm_mute = true;
     } else {
         result = {false, "Message is too large"};
-        if(length < sizeof(mqtt_json_buffer)){
+        if(mqtt_json_buffer != nullptr && length < MQTT_JSON_BUFFER_SIZE){
             memcpy(mqtt_json_buffer, payload, length);
             mqtt_json_buffer[length] = '\0';
 
@@ -172,13 +223,15 @@ bool Mqtt::connect_once(){
         topic_prefix  = config::mqtt_topic + "/" + config::grill_uuid;
     }
 
+    // The broker publishes "offline" (retained) when the grill drops off without saying goodbye
+    const char* will = Mqtt::pub_topic_status.c_str();
     bool connected;
     if(mqtt_user != "" && mqtt_password != ""){
         Serial.println("Trying to connect to MQTT using user/pass");
-        connected = Mqtt::connect(Mqtt::client_name.c_str(), mqtt_user.c_str(), mqtt_password.c_str(), (topic_prefix+"/status").c_str(), 0, true, "offline");
+        connected = Mqtt::connect(Mqtt::client_name.c_str(), mqtt_user.c_str(), mqtt_password.c_str(), will, 0, true, "offline");
     } else {
         Serial.println("Trying to connect to MQTT without authentication");
-        connected = Mqtt::connect(Mqtt::client_name.c_str(), (topic_prefix+"/status").c_str(), 0, true, "offline");
+        connected = Mqtt::connect(Mqtt::client_name.c_str(), will, 0, true, "offline");
     }
 
     if(!connected){
@@ -200,13 +253,16 @@ bool Mqtt::connect_once(){
     Mqtt::subscribe(Mqtt::sub_topic_mute.c_str());
     Mqtt::subscribe(Mqtt::sub_topic_clear_history.c_str());
 
+    Mqtt::publish(Mqtt::pub_topic_status.c_str(), "online", true);
+    Mqtt::publish_discovery();
     Mqtt::publish_grill();
     Mqtt::publish_probes();
     Mqtt::publish_settings();
 
     // Everything was just published
-    Mqtt::settings_publish_requested = false;
-    Mqtt::probes_publish_requested   = false;
+    Mqtt::settings_publish_requested  = false;
+    Mqtt::probes_publish_requested    = false;
+    Mqtt::discovery_publish_requested = false;
 
     return true;
 }

@@ -1,5 +1,16 @@
 // Talks to the grill's JSON API. Paths are relative, so the dev server can proxy or mock them.
 const Api = (() => {
+  // The grill's own sentence when it reads as plain language (capital first, no code words),
+  // otherwise a sentence for the status
+  function errorText(status, text) {
+    const sentence = typeof text === "string" ? text.trim() : "";
+    const codeWords = /json|deserializ|pars(e|ing)|null|undefined|exception|header|content-type|\bbody\b|[_{}\[\]<>]/i;
+    if (/^[A-Z][^\n]*[a-z]$/.test(sentence) && /\s/.test(sentence) && !codeWords.test(sentence)) return sentence;
+    if (status === 401) return "Wrong admin password";
+    if (status === 409 || status >= 500) return "The grill is busy, try again";
+    return "Could not save";
+  }
+
   async function request(path, options, timeoutMs) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -11,8 +22,9 @@ const Api = (() => {
         try { body = JSON.parse(text); } catch (error) { body = null; }
       }
       if (!response.ok) {
-        const error = new Error(body && body.error ? body.error : "The grill answered " + response.status);
+        const error = new Error(errorText(response.status, body && body.error));
         error.status = response.status;
+        error.body = body;
         throw error;
       }
       return body;
@@ -63,7 +75,7 @@ const Api = (() => {
         let body = null;
         try { body = JSON.parse(xhr.responseText); } catch (error) { body = null; }
         if (xhr.status === 200) resolve(body);
-        else reject(new Error(body && body.error ? body.error : "The update failed (" + xhr.status + ")"));
+        else reject(new Error(errorText(xhr.status, body && body.error)));
       };
       xhr.onerror = () => reject(new Error("The upload was interrupted"));
       xhr.ontimeout = () => reject(new Error("The upload took too long"));
@@ -73,5 +85,7 @@ const Api = (() => {
     });
   }
 
-  return { get, post, upload };
+  return { get, post, upload, errorText };
 })();
+
+if (typeof module === "object" && module.exports) module.exports = { errorText: Api.errorText };

@@ -7,6 +7,8 @@
 
 #include "Api.h"
 #include "Buzzer.h"
+#include "Grill.h"
+#include "GrillClock.h"
 #include "GrillConfig.h"
 #include "History.h"
 #include "CookSession.h"
@@ -15,6 +17,8 @@
 #include "Network.h"
 #include "Opengrill.h"
 #include "Power.h"
+#include "Resume.h"
+#include "ResumeStore.h"
 #include "LowBattery.h"
 #include "AutoOff.h"
 #include "Preferences.h"
@@ -22,6 +26,8 @@
 #include "Web.h"
 #include "Display.h"
 #include "SharedLock.h"
+#include "Updater.h"
+#include "TlsGate.h"
 #include "Util.h"
 
 #include "esp_heap_caps.h"
@@ -44,6 +50,9 @@ void task_probes(void* pvParameters);
 void task_screen(void* pvParameters);
 void task_webserver(void* pvParameters);
 void task_stackmonitor(void* pvParameters);
+
+void restore_resume_flags();
+void save_resume_now();
 
 void setup() {
 
@@ -169,6 +178,15 @@ void setup() {
         }
     }
 
+    // An install from GitHub asked for a restart into the update mode. It runs before any other task
+    // or the web server starts, because the download needs the memory they use. Never returns then.
+    updater::run_update_mode_if_requested();
+
+    // A cook that was going before the restart: its alarm flags come back now, its graph once the
+    // probes task knows how long the grill was off (see decide_resume())
+    grill_clock::begin();
+    restore_resume_flags();
+
     // ***********************************
     // * Startup Buzzer
     // ***********************************
@@ -186,20 +204,12 @@ void setup() {
     pinMode(gpio::hspi_probes_cs, OUTPUT); // Prep CS line for data reading
 
     // ***********************************
-    // * NTP
-    // ***********************************
-
-    // configTzTime(get_timezone_code(timezone).c_str(),
-    //     ntp_server_1.c_str(),
-    //     ntp_server_2.c_str(),
-    //     ntp_server_3.c_str()
-    // );
-
-    // ***********************************
     // * Launch DEVICE tasks
     // ***********************************
 
     delay(100); //Needed to give the power rail time to adjust
+    tls::setup();       // one HTTPS connection at a time, for notifications and the update check
+    notify::setup();    // before the battery and probes tasks, which queue notifications
     xTaskCreatePinnedToCore(task_battery, "Battery", task::batteryStackSize, NULL, 1, &task::batteryTask, 1);
     delay(100); //Needed to give the power rail time to adjust
     xTaskCreatePinnedToCore(task_screen, "Screen", task::screenStackSize, NULL, 1, &task::screenTask, 1);
@@ -272,6 +282,7 @@ void task_webserver(void* pvParameters) {
             last_power_saving_check = millis();
             loop_power_saving();
         }
+        updater::tick();
         delay(2);
     }
 }
@@ -374,6 +385,7 @@ void task_mqtt(void* pvParameters) {
     String mqtt_topic = "";
     String mqtt_user = "";
     String mqtt_password = "";
+    String discovery_key = "";     // what the discovery messages depend on, besides the connection
     bool first_run = true;
 
     unsigned long last_mqtt_publish_time = 0;
@@ -397,6 +409,12 @@ void task_mqtt(void* pvParameters) {
                 mqtt_topic = config::mqtt_topic;
                 mqtt_user = config::mqtt_user;
                 mqtt_password = config::mqtt_password;
+            }
+            String key = String(config::mqtt_ha_discovery) + "|" + config::temperature_unit + "|" + config::grill_name;
+            if(key != discovery_key){
+                // The first time is covered by connecting
+                if(discovery_key != ""){ config::mqtt_client.request_publish_discovery(); }
+                discovery_key = key;
             }
         }
 
@@ -461,6 +479,7 @@ void task_alarm(void* pvParameters) {
 
         int alarm = 0;          // Counter for easy checks to see if there is an alarm
         bool warn_before = false;   // A probe is getting close to its target
+        bool step = false;          // A probe reached one of its steps
 
         //* Check for alarms and early warnings
         Probe* probes[] = {&grill::probe_1, &grill::probe_2, &grill::probe_3, &grill::probe_4,
@@ -475,6 +494,33 @@ void task_alarm(void* pvParameters) {
                 probe->warn_before = false;
                 warn_before = true;
             }
+            if(probe->step_fired){
+                probe->step_fired = 0;
+                step = true;
+            }
+        }
+
+        //* Timers that ran out just now sound like a probe that reached its target
+        uint8_t finished;
+        timers::Timer done[timers::MAX_TIMERS];
+        {
+            SharedLock lock;    // the timers
+            finished = grill::timer_list.update(millis());
+            for(size_t i = 0; i < timers::MAX_TIMERS; i++){
+                if(finished & (1 << i)){
+                    done[i] = grill::timer_list.at(i);
+                    Serial.printf("Timer done: %s\n", done[i].name);
+                }
+            }
+        }
+        for(size_t i = 0; i < timers::MAX_TIMERS; i++){
+            if(finished & (1 << i)){ notify::timer_done(done[i].name, done[i].probe); }
+        }
+        if(finished){
+            alarm++;
+            grill::alarm_timers |= finished;
+            grill::resume_save_requested = true;    // or a crash now would sound it again after the restart
+            display.wake();     // the TIME'S UP page should be seen
         }
 
         //* Trigger alarms if needed
@@ -501,11 +547,19 @@ void task_alarm(void* pvParameters) {
 
             alarm_beep_todo = 0;
             warn_before = false;
+            step = false;
             config::alarm_mute = false;
+            {
+                // Step alerts stay: a press only closes the step page (the button task), a mute from
+                // the app or MQTT clears them itself. Clearing them here would also close a step page
+                // waiting behind TIME'S UP when the press that stopped the timer lands.
+                SharedLock lock;
+                grill::timer_list.clear_done();
+            }
         }
 
-        //* Early warning, skipped while an alarm is sounding
-        if(warn_before && alarm_beep_todo == 0){
+        //* Early warning and steps, skipped while an alarm is sounding. A step sounds like the early warning.
+        if((warn_before || (step && config::beep_at_step)) && alarm_beep_todo == 0){
             display.wake();
             grill::buzzer.beep(3, 400);
         }
@@ -519,7 +573,7 @@ void task_alarm(void* pvParameters) {
         }
 
         grill::alarm_sounding = alarm_beep_todo > 0;
-        if(!grill::alarm_sounding){ grill::alarm_probes = 0; }
+        if(!grill::alarm_sounding){ grill::alarm_probes = 0; grill::alarm_timers = 0; }
 
         delay(100);
     }
@@ -611,7 +665,25 @@ void task_powerbutton(void* pvParameters) {
                 config::alarm_mute = true;
                 grill::buzzer.beep(1, 100);
 
-                display.switch_page();
+                // A short press while a password reset code shows cancels it, so a code asked for by
+                // someone else on the network doesn't cover the temperatures for 5 minutes
+                // A short press on the TIME'S UP page stops the finished timers and goes back to the page
+                // that was showing, instead of also moving on to the next page
+                // A short press on a step page closes it (all waiting step pages), the same way
+                bool cancelled_reset, stopped_timers, closed_steps;
+                {
+                    SharedLock lock;
+                    cancelled_reset = config::admin_reset.active(millis());
+                    if(cancelled_reset){ config::admin_reset.cancel(); }
+                    stopped_timers = !cancelled_reset && grill::timer_list.done_mask() != 0;
+                    if(stopped_timers){ grill::timer_list.clear_done(); }
+                    uint8_t probe, step;
+                    int more;
+                    closed_steps = !cancelled_reset && !stopped_timers && grill::step_alerts.page(millis(), &probe, &step, &more);
+                    if(closed_steps){ grill::step_alerts.close_page(); }
+                }
+                if(cancelled_reset || stopped_timers || closed_steps){ display.wake(); display.display_update(); }
+                else { display.switch_page(); }
             }
             else if (millis_pressed < medium_press_time) {
                 Serial.println("Button pressed 1-3 seconds");
@@ -619,6 +691,7 @@ void task_powerbutton(void* pvParameters) {
             }
             else if (millis_pressed < long_press_time) {
                 Serial.println("Button pressed 3-10 seconds");
+                save_resume_now();
                 config::config_helper.save_off_reason("button");
                 power.record_off_drain();
                 announce_offline();
@@ -638,12 +711,272 @@ void task_powerbutton(void* pvParameters) {
 // * Probes
 // ***********************************
 
-// Adds a history sample for every probe and refreshes its time-to-target estimate
+history::LidWatch lid_watch[8];   // only used by record_history(), in the probes task
+
+// ***********************************
+// * Resume a cook after a restart
+// ***********************************
+
+// The probes, by index 0-7
+Probe* resume_probe(int i){
+    static Probe* probes[] = {&grill::probe_1, &grill::probe_2, &grill::probe_3, &grill::probe_4,
+                              &grill::probe_5, &grill::probe_6, &grill::probe_7, &grill::probe_8};
+    return probes[i];
+}
+
+constexpr uint32_t SAVE_EVERY_S   = 300;   // while a probe is connected or a timer runs: at most 5 minutes lost after a crash
+constexpr uint32_t SAVE_MIN_GAP_S = 10;    // a change of alarm state is saved, but not more often than this
+constexpr uint32_t TIMER_WAIT_S   = 600;   // saved timers wait longer: their time left depends on the time off
+
+// The snapshot read at start-up, kept until decide_resume(); after that the copy each save takes.
+// Too big for a stack. resume_mutex guards it and the file: the button, battery, web and probes
+// tasks all save.
+resume::Snapshot  resume_snapshot;
+SemaphoreHandle_t resume_mutex    = nullptr;
+volatile bool     resume_decided  = true;   // false while a loaded snapshot waits for decide_resume()
+uint32_t          last_save_s     = 0;      // probes task only, uptime seconds
+uint32_t          saved_signature = 0;      // probes task only
+uint32_t          recheck_epoch   = 0;      // probes task only: saved_epoch of a cook carried on without a trusted time
+// Saved timers waiting for the clock (probes task only), with the time they were saved
+timers::TimerState pending_timers[timers::MAX_TIMERS];
+uint8_t           pending_timer_count = 0;
+uint32_t          pending_timer_epoch = 0;
+
+uint32_t uptime_s(){ return (uint32_t)(esp_timer_get_time() / 1000000ULL); }
+
+// Setup, before the tasks start: mounts the store and puts back what a saved cook already beeped and
+// notified about, where the probe still has the same target. The steps keep their done flags.
+void restore_resume_flags(){
+    resume_mutex = xSemaphoreCreateMutex();
+    if(!resume_store::begin()){ return; }
+    if(!resume_store::load(resume_snapshot)){ return; }
+
+    resume_decided = false;
+    for(int i = 0; i < 8; i++){
+        const resume::ProbeState& state = resume_snapshot.probes[i];
+        Probe* probe = resume_probe(i);
+        if(!resume::flags_apply(state, probe->target_temperature, probe->minimum_temperature)){ continue; }
+        probe->restore_beep_flags(state.beep_flags);
+        notify::restore_watch(i, state.watch);
+        probe->stalled = state.watch.stalled();    // until the history is back, or the stall would be news again
+        probe->steps.restore(resume::steps_done_for(state, probe->steps), state.step_armed != 0);
+    }
+    Serial.println("Resume: found a saved cook");
+}
+
+// Probes task: undoes restore_resume_flags() (and the graph) for a saved cook that turns out to be
+// another, older one. Without it yesterday's steps would stay done on today's cook.
+void forget_resume(){
+    SharedLock lock;
+    for(int i = 0; i < 8; i++){
+        Probe* probe = resume_probe(i);
+        probe->steps.rearm();
+        probe->restore_beep_flags(0);
+        notify::restore_watch(i, notify::ProbeWatch());
+        grill::probe_history[i].clear();
+        probe->eta_seconds = history::ETA_UNKNOWN;
+        probe->eta_rough   = false;
+        probe->stalled     = false;
+    }
+    grill::resumed_off_s = -1;
+    pending_timer_count  = 0;
+}
+
+// Starts saved timers again, gap_s after they were saved. One that ran out in the meantime sounds
+// TIME'S UP (and notifies) once, through the alarm task.
+void restore_timers(const timers::TimerState* saved, uint8_t count, uint32_t gap_s){
+    SharedLock lock;
+    uint8_t restored = 0;
+    for(uint8_t t = 0; t < count; t++){
+        if(grill::timer_list.restore(saved[t], millis(), gap_s * 1000UL) >= 0){ restored++; }
+        else { Serial.printf("Resume: no room for timer %s, 6 timers run\n", saved[t].name); }
+    }
+    if(restored > 0){ Serial.printf("Resume: %u timer(s) carried on, %u s later\n", restored, gap_s); }
+}
+
+// Probes task: timers carried on without knowing the time wait for the clock, up to TIMER_WAIT_S
+void restore_pending_timers(){
+    if(pending_timer_count == 0){ return; }
+    uint32_t gap;
+    uint32_t now = grill::clock_known() ? (uint32_t)time(nullptr) : 0;
+    if(resume::decide(pending_timer_epoch, now, false, &gap) == resume::RESTORE_KNOWN_GAP){
+        restore_timers(pending_timers, pending_timer_count, gap);
+        pending_timer_count = 0;
+    } else if(grill_clock::trusted()){      // a better time won't come
+        Serial.printf("Resume: the clock doesn't fit the time of the save, %u saved timer(s) dropped\n", pending_timer_count);
+        pending_timer_count = 0;
+    } else if(uptime_s() >= TIMER_WAIT_S){
+        Serial.println("Resume: the time is still unknown, the saved timers are dropped");
+        pending_timer_count = 0;
+    }
+}
+
+// Probes task: a cook carried on without a trusted time is checked again once there is one
+void recheck_resume(){
+    if(recheck_epoch == 0 || !grill_clock::trusted()){ return; }
+    uint32_t gap;
+    // Its age when the grill started: the time since then is part of this cook, however late the clock came
+    uint32_t started = (uint32_t)time(nullptr) - uptime_s();
+    bool older = resume::decide(recheck_epoch, started, true, &gap) == resume::DISCARD;
+    recheck_epoch = 0;
+    if(!older){ return; }
+    Serial.println("Resume: the cook carried on was older than 12 hours, starting fresh");
+    forget_resume();
+    grill::resume_save_requested = true;    // the file holds the old cook too
+}
+
+// Probes task: Clear history while the saved cook waits for the clock takes the graph out of that cook,
+// in the file too, or it would come back after another restart in the meantime
+void clear_waiting_graphs(){
+    uint8_t mask;
+    {
+        SharedLock lock;
+        mask = resume::cleared_graphs;
+        resume::cleared_graphs = 0;
+    }
+    if(mask == 0){ return; }
+    xSemaphoreTake(resume_mutex, portMAX_DELAY);
+    resume::clear_graphs(resume_snapshot, mask);
+    bool saved = resume_store::save(resume_snapshot);
+    xSemaphoreGive(resume_mutex);
+    if(!saved){ Serial.println("Resume: saving the cleared graph failed"); }
+}
+
+// Probes task: once there is a trusted time, or after CLOCK_WAIT_S without it, the saved graph comes back
+// with a gap for the time the grill was off. A snapshot older than 12 hours is another cook.
+void decide_resume(){
+    uint32_t uptime = uptime_s();
+    bool trusted = grill_clock::trusted();
+    if(!trusted && uptime < resume::CLOCK_WAIT_S){ return; }
+
+    uint32_t gap = 0;
+    uint32_t now = grill::clock_known() ? (uint32_t)time(nullptr) : 0;
+    bool may_discard = trusted && !resume_snapshot.epoch_unsure;
+    resume::Decision decision = resume::decide(resume_snapshot.saved_epoch, now, may_discard, &gap);
+    if(decision == resume::DISCARD){
+        Serial.println("Resume: the saved cook is older than 12 hours, starting fresh");
+        resume_store::erase();
+        forget_resume();
+    } else {
+        // At least the time since start-up passed. With an unknown gap that is all there is, which
+        // still leaves a visible break in the graph.
+        uint32_t off = gap > uptime ? gap : uptime;
+        SharedLock lock;
+        resume::clear_graphs(resume_snapshot, resume::cleared_graphs);   // cleared since clear_waiting_graphs()
+        grill::history_base_s = resume_snapshot.history_clock_s + off - uptime;
+        uint32_t now_s = grill::history_now_s();
+        for(int i = 0; i < 8; i++){
+            grill::probe_history[i] = resume_snapshot.probes[i].history;
+            grill::probe_history[i].add_gap(now_s, off);
+        }
+        grill::resumed_off_s = decision == resume::RESTORE_KNOWN_GAP ? (int32_t)gap : -2;
+        if(!trusted && !resume_snapshot.epoch_unsure){ recheck_epoch = resume_snapshot.saved_epoch; }
+    }
+    // Timers need the real time off. Saved without a clock, it can't be known.
+    uint8_t timer_count = resume_snapshot.timer_count <= timers::MAX_TIMERS ? resume_snapshot.timer_count : 0;
+    if(decision == resume::RESTORE_KNOWN_GAP){
+        restore_timers(resume_snapshot.timers, timer_count, gap);
+    } else if(decision == resume::RESTORE_UNKNOWN_GAP && resume_snapshot.saved_epoch != 0){
+        memcpy(pending_timers, resume_snapshot.timers, sizeof(pending_timers));
+        pending_timer_count = timer_count;
+        pending_timer_epoch = resume_snapshot.saved_epoch;
+    } else if(decision == resume::RESTORE_UNKNOWN_GAP && timer_count > 0){
+        Serial.printf("Resume: the time of the save is unknown, %u saved timer(s) dropped\n", timer_count);
+    }
+    if(decision != resume::DISCARD){
+        Serial.printf("Resume: carried on the cook, off for %d s\n", (int)grill::resumed_off_s);
+    }
+    last_save_s    = uptime;
+    resume_decided = true;
+}
+
+// Copies the cook into resume_snapshot. Holding resume_mutex.
+void capture_resume(){
+    SharedLock lock;    // the history and the steps
+    resume_snapshot.saved_epoch     = grill::clock_known() ? (uint32_t)time(nullptr) : 0;
+    resume_snapshot.epoch_unsure    = resume_snapshot.saved_epoch != 0 && !grill_clock::trusted() ? 1 : 0;
+    resume_snapshot.history_clock_s = grill::history_now_s();
+    for(int i = 0; i < 8; i++){
+        resume::ProbeState& state = resume_snapshot.probes[i];
+        Probe* probe = resume_probe(i);
+        state.history    = grill::probe_history[i];
+        state.watch      = notify::watch(i);
+        state.beep_flags = probe->beep_flags();
+        state.target     = probe->target_temperature;
+        state.minimum    = probe->minimum_temperature;
+        state.step_count = (uint8_t)probe->steps.count();
+        for(size_t s = 0; s < steps::MAX_STEPS; s++){
+            state.step_temperatures[s] = s < probe->steps.count() ? probe->steps.at(s).temperature : 0;
+        }
+        state.step_done  = probe->steps.done_mask();
+        state.step_armed = probe->steps.armed() ? 1 : 0;
+    }
+    memset(resume_snapshot.timers, 0, sizeof(resume_snapshot.timers));
+    resume_snapshot.timer_count = (uint8_t)grill::timer_list.export_running(resume_snapshot.timers, millis());
+}
+
+void save_resume_now(){
+    // Not before decide_resume(): the file still holds the cook that may come back
+    if(!resume_decided || resume_mutex == nullptr){ return; }
+    // Missing storage is logged once, at start-up; after a factory reset nothing may be saved
+    if(!resume_store::available()){ return; }
+    xSemaphoreTake(resume_mutex, portMAX_DELAY);
+    capture_resume();                                   // under the SharedLock
+    bool saved = resume_store::save(resume_snapshot);   // the file write outside it
+    xSemaphoreGive(resume_mutex);
+    if(!saved){ Serial.println("Resume: saving the cook failed"); }
+}
+
+// Changes when something worth saving soon changes: the alarm flags, step done flags, notify state
+// and which timers run
+uint32_t resume_signature(){
+    uint8_t bytes[8 * (2 + sizeof(notify::ProbeWatch)) + timers::MAX_TIMERS];
+    size_t n = 0;
+    SharedLock lock;    // the steps
+    for(int i = 0; i < 8; i++){
+        Probe* probe = resume_probe(i);
+        bytes[n++] = probe->beep_flags();
+        bytes[n++] = probe->steps.done_mask();
+        notify::ProbeWatch watch = notify::watch(i);
+        memcpy(bytes + n, &watch, sizeof(watch));
+        n += sizeof(watch);
+    }
+    for(size_t t = 0; t < timers::MAX_TIMERS; t++){
+        const timers::Timer& timer = grill::timer_list.at((int)t);
+        bytes[n++] = timer.done ? 0 : timer.id;
+    }
+    return resume::crc32(bytes, n);
+}
+
+// Probes task, every loop: every SAVE_EVERY_S while a probe is connected or a timer runs, at most
+// SAVE_MIN_GAP_S after the alarm state or the timers changed, and right away when asked (a timer ran
+// out, the history was cleared)
+void save_resume_when_due(){
+    uint32_t now = uptime_s();
+    uint32_t signature = resume_signature();
+    bool cooking = false;       // a probe is connected or a timer runs
+    for(int i = 0; i < 8; i++){ cooking = cooking || resume_probe(i)->connected; }
+    {
+        SharedLock lock;    // the timers
+        cooking = cooking || grill::timer_list.first_running(millis()) >= 0;
+    }
+
+    bool periodic = cooking && now - last_save_s >= SAVE_EVERY_S;
+    bool changed  = signature != saved_signature && now - last_save_s >= SAVE_MIN_GAP_S;
+    bool asked    = grill::resume_save_requested;
+    if(!periodic && !changed && !asked){ return; }
+
+    grill::resume_save_requested = false;
+    saved_signature = signature;
+    last_save_s     = now;
+    save_resume_now();
+}
+
+// Adds a history sample for every probe and refreshes its time-to-target estimate, the stall and the lid
 void record_history(){
     Probe* probes[] = {&grill::probe_1, &grill::probe_2, &grill::probe_3, &grill::probe_4,
                        &grill::probe_5, &grill::probe_6, &grill::probe_7, &grill::probe_8};
-    // esp_timer_get_time() instead of millis(), which wraps at ~49.7 days; must match get_api_history()'s clock.
-    uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+    uint32_t now_s = grill::history_now_s();    // must match get_api_history()'s clock
 
     SharedLock lock;    // the history is read by the webserver and mqtt tasks, temperature_unit can change
     bool fahrenheit = config::temperature_unit == "fahrenheit";
@@ -653,12 +986,72 @@ void record_history(){
     for(int i = 0; i < 8; i++){
         Probe& probe = *probes[i];
         grill::probe_history[i].add(now_s, probe.connected, probe.celcius);
-        probe.eta_seconds = history::eta_for_probe(grill::probe_history[i], probe.connected,
+        history::Estimate estimate = history::estimate_for_probe(grill::probe_history[i], probe.connected,
                                                      probe.target_temperature, probe.minimum_temperature, fahrenheit);
+        probe.eta_seconds = estimate.seconds;
+        probe.eta_rough   = estimate.rough;
+        probe.stalled = history::stalled_for_probe(grill::probe_history[i], probe.connected,
+                                                   probe.target_temperature, probe.minimum_temperature, fahrenheit);
+        bool range_mode = probe.connected && probe.target_temperature > 0 && probe.minimum_temperature > 0;
+        lid_watch[i].update(now_s, range_mode, (uint32_t)std::max(config::lid_pause_minutes, 0) * 60,
+                            grill::probe_history[i].sharp_drop_from(), grill::probe_history[i].newest());
+        probe.lid_open = lid_watch[i].open();
     }
     bool any_history_after = false;
     for(int i = 0; i < 8; i++){ any_history_after |= !grill::probe_history[i].empty(); }
     grill::cook_session.update(any_history_before, any_history_after);
+}
+
+// A probe that just reached its target starts its rest timer ("Rest: Brisket"), unless it has no rest
+// time or its rest timer already runs
+void start_rest_timers(){
+    Probe* probes[] = {&grill::probe_1, &grill::probe_2, &grill::probe_3, &grill::probe_4,
+                       &grill::probe_5, &grill::probe_6, &grill::probe_7, &grill::probe_8};
+    for(uint8_t i = 0; i < 8; i++){
+        Probe* probe = probes[i];
+        if(!probe->reached_target){ continue; }
+        probe->reached_target = false;
+        SharedLock lock;    // the timers and the probe name
+        if(probe->rest_minutes <= 0 || probe->minimum_temperature > 0 || grill::timer_list.has_rest_for(i + 1)){ continue; }
+        String name = "Rest: " + probe->name;
+        if(grill::timer_list.start(name.c_str(), (uint32_t)probe->rest_minutes * 60000UL, i + 1, millis()) < 0){
+            Serial.printf("No room for the rest timer of probe %u, 6 timers run\n", i + 1);
+        }
+    }
+}
+
+// Steps that the probes just climbed through: the alarm task beeps, the screen shows a page
+void check_steps(){
+    Probe* probes[] = {&grill::probe_1, &grill::probe_2, &grill::probe_3, &grill::probe_4,
+                       &grill::probe_5, &grill::probe_6, &grill::probe_7, &grill::probe_8};
+    bool wake = false;
+    for(uint8_t i = 0; i < 8; i++){
+        Probe* probe = probes[i];
+        steps::Step fired_steps[steps::MAX_STEPS];   // copied under the lock, sent and printed after it
+        size_t fired_count = 0;
+        float temperature, target;
+        {
+            SharedLock lock;    // the steps are also changed by the web and mqtt tasks
+            bool target_mode = probe->target_temperature > 0 && probe->minimum_temperature <= 0;
+            uint8_t fired = probe->steps.update(probe->connected, target_mode, probe->temperature, probe->target_temperature);
+            if(!fired){ continue; }
+            uint8_t highest = 0;
+            for(uint8_t s = 0; s < steps::MAX_STEPS; s++){
+                if(fired & (1 << s)){ highest = s; fired_steps[fired_count++] = probe->steps.at(s); }
+            }
+            temperature = probe->temperature;
+            target      = probe->target_temperature;
+            probe->step_fired |= fired;
+            grill::step_alerts.add(i, highest, millis());
+        }
+        // One notification per step: two passed in one reading are two messages
+        for(size_t s = 0; s < fired_count; s++){
+            Serial.printf("Step on probe %u: %s at %d\n", i + 1, fired_steps[s].action, fired_steps[s].temperature);
+            notify::step_reached(i, fired_steps[s].action, fired_steps[s].temperature, temperature, target);
+        }
+        wake = true;
+    }
+    if(wake){ display.wake(); }    // the step page should be seen
 }
 
 void task_probes(void* pvParameters) {
@@ -683,13 +1076,22 @@ void task_probes(void* pvParameters) {
         grill::probe_6.calculate_temperature(); grill::probe_6.check_temperature_status();
         grill::probe_7.calculate_temperature(); grill::probe_7.check_temperature_status();
         grill::probe_8.calculate_temperature(); grill::probe_8.check_temperature_status();
+        start_rest_timers();
+        check_steps();
+        notify::check_probes();
 
-        if((long)(millis() - next_history_ms) >= 0){
+        if(!resume_decided){ clear_waiting_graphs(); decide_resume(); }
+        else { recheck_resume(); restore_pending_timers(); }
+
+        // No samples until a saved cook is back in, or they would land before its history
+        if(resume_decided && (long)(millis() - next_history_ms) >= 0){
             record_history();
             next_history_ms += history::FINE_INTERVAL_S * 1000;
             // Fell behind by more than one sample (should not happen): resync instead of catching up
             if((long)(millis() - next_history_ms) >= 0){ next_history_ms = millis() + history::FINE_INTERVAL_S * 1000; }
         }
+
+        if(resume_decided){ save_resume_when_due(); }
 
         delay(config::power_saving ? 1000 : 500);
     }
@@ -716,7 +1118,7 @@ void task_battery(void* pvParameters) {
     AutoOff auto_off;
     uint32_t last_button = grill::last_button_ms.load();
     for (;;) {
-        if(remote_power_off_requested()){ config::config_helper.save_off_reason("remote"); power.record_off_drain(); announce_offline(); power.shutdown(); }
+        if(remote_power_off_requested()){ save_resume_now(); config::config_helper.save_off_reason("remote"); power.record_off_drain(); announce_offline(); power.shutdown(); }
         bool read_ok = battery.read_battery();
         if (evaluate_off_drain && read_ok && grill::battery_remaining_mah.load() > 0) {
             // Right after waking the fuel gauge may not have detected the discharge yet, which reads as
@@ -726,11 +1128,13 @@ void task_battery(void* pvParameters) {
                 evaluate_off_drain = false;
             }
         }
+        notify::check_battery(read_ok, grill::battery_percentage, grill::battery_charging);
 
         // Switch off cleanly before an empty battery causes brownouts and reboot loops
         if (low_battery.update(read_ok, grill::battery_percentage, grill::battery_millivolts, grill::battery_charging)) {
             Serial.printf("Battery empty (%d%%, %d mV), switching off\n", grill::battery_percentage, grill::battery_millivolts);
             grill::buzzer.beep(3, 300);
+            save_resume_now();
             config::config_helper.save_off_reason("low_battery");
             power.record_off_drain();
             announce_offline();
@@ -767,6 +1171,7 @@ void task_battery(void* pvParameters) {
         }
         if (action == AutoOffAction::Off) {
             Serial.println("Auto-off: idle, switching off");
+            save_resume_now();
             config::config_helper.save_off_reason("idle");
             power.record_off_drain();
             announce_offline();

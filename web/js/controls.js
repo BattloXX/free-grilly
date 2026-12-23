@@ -11,9 +11,9 @@ const Controls = (() => {
   function stepper(el, { min = 0, max = 100, step = 1, label, suffix = "", onChange }) {
     el.classList.add("stepper");
     el.innerHTML =
-      '<button type="button" class="step-btn" data-dir="-1"><svg class="icon"><use href="#i-minus"/></svg></button>' +
+      '<button type="button" class="step-btn" data-dir="-1"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button>' +
       '<span class="step-value"><input type="number" inputmode="numeric"><span class="step-suffix"></span></span>' +
-      '<button type="button" class="step-btn" data-dir="1"><svg class="icon"><use href="#i-plus"/></svg></button>';
+      '<button type="button" class="step-btn" data-dir="1"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>';
 
     const input = el.querySelector("input");
     const suffixEl = el.querySelector(".step-suffix");
@@ -89,8 +89,37 @@ const Controls = (() => {
     };
   }
 
-  // Status text next to a card or editor title: Saving… / Saved (fades) / the error
-  function showNote(el, state, detail) {
+  // The shared message line in el. Returns show(text, kind, action): kind "info", "saved" or "error",
+  // action an optional { label, run } button. A new message replaces the old one; show("") clears.
+  function messageLine(el, timer = { set: (fn, ms) => setTimeout(fn, ms), clear: (id) => clearTimeout(id) }) {
+    let hideTimer = null;
+    function show(text, kind = "info", action = null) {
+      timer.clear(hideTimer);
+      el.replaceChildren();
+      el.className = "app-message " + kind;
+      if (!text) return;
+      const span = document.createElement("span");
+      span.textContent = text;
+      el.append(span);
+      if (action) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = action.label;
+        button.addEventListener("click", () => { show(""); action.run(); });
+        el.append(button);
+      }
+      hideTimer = timer.set(() => show(""), kind === "error" ? 8000 : kind === "saved" ? 2000 : 5000);
+    }
+    return show;
+  }
+
+  // Where showNote also reports Saved and errors: the app's message line, set by App.start
+  let report = null;
+  function onNote(fn) { report = fn; }
+
+  // Status text next to a card or editor title: Saving… / Saved (fades) / the error. Saved and errors
+  // also go to the message line, unless toLine is false (an error that is not about a save)
+  function showNote(el, state, detail, toLine = true) {
     clearTimeout(el.fadeTimer);
     el.classList.remove("saved", "error");
     if (state === "idle") el.textContent = "";
@@ -99,10 +128,12 @@ const Controls = (() => {
       el.textContent = "Saved";
       el.classList.add("saved");
       el.fadeTimer = setTimeout(() => { el.textContent = ""; el.classList.remove("saved"); }, 2000);
+      if (report && toLine) report("Saved", "saved");
     }
     if (state === "error") {
       el.textContent = detail && detail.message ? detail.message : "Could not save";
       el.classList.add("error");
+      if (report && toLine) report("Not saved: " + el.textContent, "error");
     }
   }
 
@@ -110,7 +141,12 @@ const Controls = (() => {
     return el.contains(document.activeElement);
   }
 
-  // Adds a show/hide button to every password field under root
+  // "Show topic URL" / "Hide topic URL"; the word is what the field holds, "password" when unknown
+  function revealLabel(show, what) {
+    return (show ? "Hide " : "Show ") + (what || "password");
+  }
+
+  // Adds a show/hide button to every password field under root; data-secret on the input names it
   function addPasswordToggles(root) {
     root.querySelectorAll('input[type="password"]').forEach((input) => {
       const wrap = document.createElement("span");
@@ -121,22 +157,23 @@ const Controls = (() => {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "reveal-button";
-      button.innerHTML = '<svg class="icon"><use href="#i-eye"/></svg>';
-      button.setAttribute("aria-label", "Show password");
+      button.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg>';
+      const what = input.getAttribute("data-secret");
+      button.setAttribute("aria-label", revealLabel(false, what));
       button.setAttribute("aria-pressed", "false");
       button.addEventListener("click", (event) => {
         event.preventDefault();   // the field sits inside a label, don't let the click reach it
         const show = input.type === "password";
         input.type = show ? "text" : "password";
         button.setAttribute("aria-pressed", String(show));
-        button.setAttribute("aria-label", show ? "Hide password" : "Show password");
+        button.setAttribute("aria-label", revealLabel(show, what));
         button.querySelector("use").setAttribute("href", show ? "#i-eye-off" : "#i-eye");
       });
       wrap.append(button);
     });
   }
 
-  return { stepper, showNote, isEditing, addPasswordToggles, roundToStep };
+  return { stepper, showNote, onNote, messageLine, isEditing, addPasswordToggles, revealLabel, roundToStep };
 })();
 
 if (typeof module === "object" && module.exports) module.exports = Controls;

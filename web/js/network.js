@@ -15,7 +15,8 @@
 
   function passwordField(key, label) {
     return field(key, label, "password") +
-      '<label class="check"><input type="checkbox" data-clear="' + key + '"><span>Remove saved password</span></label>';
+      '<label class="check"><input type="checkbox" data-clear="' + key + '"><span>Remove saved password</span></label>' +
+      '<p class="hint">Takes effect when you tap Apply.</p>';
   }
 
   function markDirty() {
@@ -43,9 +44,12 @@
       applyNote.textContent = "The hotspot password needs at least 8 characters.";
       return;
     }
-    if (!window.confirm("The grill will reconnect to apply these network settings. You may need to reconnect to it at its new address. Continue?")) {
-      return;
-    }
+    const confirmed = await Dialog.confirm({
+      title: "Apply network settings?",
+      message: "The grill reconnects to apply them. You may need to reconnect to it at its new address.",
+      confirm: "Apply",
+    });
+    if (!confirmed) return;
     applyButton.disabled = true;
     applyNote.textContent = "Applying…";
     try {
@@ -53,9 +57,11 @@
       dirty = {};
       Object.values(clears).forEach((box) => { box.checked = false; });
       markDirty();
+      App.expectRestart(60);
       applyNote.textContent = "Applied. The grill is reconnecting, this page picks it up again when it's back.";
       Settings.fill(result);
     } catch (error) {
+      if (error.timeout) App.expectRestart(60);
       applyNote.textContent = error.timeout
         ? "No answer. The grill may be reconnecting, check its new address if this page doesn't come back."
         : error.message;

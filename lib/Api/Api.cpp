@@ -4,6 +4,7 @@
 #include <Update.h>
 #include <uri/UriBraces.h>
 #include "esp_timer.h"
+#include <sys/time.h>
 
 #include "Probe.h"
 #include "Buzzer.h"
@@ -11,9 +12,16 @@
 
 #include "Api.h"
 #include "Config.h"
+#include "Display.h"
+#include <esp_random.h>
 #include "Grill.h"
+#include "GrillClock.h"
 #include "JsonUtilities.h"
+#include "Notify.h"
+#include "Presets.h"
+#include "Resume.h"
 #include "SharedLock.h"
+#include "Updater.h"
 #include "Web.h"
 #include "Loxone.h"
 void allow_cross_origin_read();
@@ -21,7 +29,7 @@ String current_admin_password();
 bool is_json_request();
 
 // Set this to config::json_buffer_size, cant do this dynamically
-char api_json_buffer[3000];
+char api_json_buffer[6144];
 
 void setup_api_routes()
 {
@@ -52,9 +60,38 @@ void setup_api_routes()
     web::webserver.on(UriBraces("/api/probes/{}/alarm/mute"), HTTP_POST, post_api_probe_alarm_mute);
     web::webserver.on(UriBraces("/api/probes/{}/alarm/mute"), HTTP_OPTIONS, cors_api_probe_alarm_mute);
 
+    web::webserver.on("/api/time", HTTP_POST, post_api_time);
+    web::webserver.on("/api/time", HTTP_OPTIONS, cors_api_alarm_mute);
+
     web::webserver.on("/api/history", HTTP_GET, get_api_history);
     web::webserver.on("/api/history/clear", HTTP_POST, post_api_history_clear);
     web::webserver.on("/api/history/clear", HTTP_OPTIONS, cors_api_history_clear);
+
+    web::webserver.on("/api/update/latest", HTTP_GET, get_api_update_latest);
+    web::webserver.on("/api/update/check", HTTP_POST, post_api_update_check);
+    web::webserver.on("/api/update/check", HTTP_OPTIONS, cors_api_update_check);
+    web::webserver.on("/api/update/install", HTTP_POST, post_api_update_install);
+    web::webserver.on("/api/update/install", HTTP_OPTIONS, cors_api_update_install);
+
+    web::webserver.on("/api/timers", HTTP_POST, post_api_timers);
+    web::webserver.on("/api/timers", HTTP_OPTIONS, cors_api_timers);
+    web::webserver.on("/api/timers/cancel", HTTP_POST, post_api_timers_cancel);
+    web::webserver.on("/api/timers/cancel", HTTP_OPTIONS, cors_api_timers);
+
+    web::webserver.on("/api/presets", HTTP_GET, get_api_presets);
+    web::webserver.on("/api/presets", HTTP_POST, post_api_presets);
+    web::webserver.on("/api/presets", HTTP_OPTIONS, cors_api_presets);
+
+    web::webserver.on("/api/notify", HTTP_GET, get_api_notify);
+    web::webserver.on("/api/notify/test", HTTP_POST, post_api_notify_test);
+    web::webserver.on("/api/notify/test", HTTP_OPTIONS, cors_api_notify_test);
+
+    web::webserver.on("/api/admin/reset/start", HTTP_POST, post_api_admin_reset_start);
+    web::webserver.on("/api/admin/reset/start", HTTP_OPTIONS, cors_api_admin_reset);
+    web::webserver.on("/api/admin/reset/cancel", HTTP_POST, post_api_admin_reset_cancel);
+    web::webserver.on("/api/admin/reset/cancel", HTTP_OPTIONS, cors_api_admin_reset);
+    web::webserver.on("/api/admin/reset", HTTP_POST, post_api_admin_reset);
+    web::webserver.on("/api/admin/reset", HTTP_OPTIONS, cors_api_admin_reset);
 
     web::webserver.on("/api/update", HTTP_POST, post_api_update, upload_api_update);
 }
@@ -162,7 +199,35 @@ void get_api_wifiscan(){
 void post_api_alarm_mute(){
     if(!is_json_request()) { return; }
 
+    {
+        SharedLock lock;
+        grill::step_alerts.clear();     // "Wrap now" goes; the grill's button only closes the page
+    }
     config::alarm_mute = true;
+    web::webserver.send(200, "application/json", "{\"success\": true}");
+}
+
+// The app's clock, for a grill without internet (hotspot mode): {"epoch": 1795400000}. Only taken
+// while the grill doesn't know the time, so it needs no admin auth. What the time is good for depends on
+// where the grill is, see resume::phone_time().
+void post_api_time(){
+    if(!is_json_request()) { return; }
+    JsonDocument body;
+    if(deserializeJson(body, web::webserver.arg("plain")) || !body["epoch"].is<uint32_t>()
+       || !resume::plausible_epoch(body["epoch"].as<uint32_t>())){
+        web::webserver.send(400, "application/json", "{\"error\": \"epoch should be the seconds since 1970\"}");
+        return;
+    }
+    if(grill::clock_known()){
+        web::webserver.send(409, "application/json", "{\"error\": \"The grill already knows the time\"}");
+        return;
+    }
+    resume::PhoneTime use = resume::phone_time(grill::wifi_connected, (uint32_t)(esp_timer_get_time() / 1000000ULL));
+    if(use == resume::PHONE_WAIT){
+        web::webserver.send(409, "application/json", "{\"error\": \"The grill is still waiting for the time from the internet\"}");
+        return;
+    }
+    grill_clock::set_from_phone(body["epoch"].as<uint32_t>(), use == resume::PHONE_TRUSTED);
     web::webserver.send(200, "application/json", "{\"success\": true}");
 }
 
@@ -192,6 +257,327 @@ void post_api_probe_alarm_mute(){
 void cors_api_probe_alarm_mute(){
     web::webserver.send(204);
     return;
+}
+
+// Timers need no admin auth either, like setting up probes: {"name": "Flip the ribs", "minutes": 20}
+void post_api_timers(){
+    if(!is_json_request()) { return; }
+    JsonDocument in;
+    if(deserializeJson(in, web::webserver.arg("plain")) != DeserializationError::Ok || !in.is<JsonObject>()
+       || !in["minutes"].is<long>() || (!in["name"].isNull() && !in["name"].is<const char*>())){
+        web::webserver.send(400, "application/json", "{\"error\": \"Send a name and whole minutes\"}");
+        return;
+    }
+    const char* name = in["name"] | "";
+    long minutes = in["minutes"].as<long>();
+    const char* error = timers::check_start(name, minutes);
+    if(error){ web::webserver.send(400, "application/json", String("{\"error\": \"") + error + "\"}"); return; }
+
+    JsonDocument out;
+    {
+        SharedLock lock;    // the timers
+        uint32_t now_ms = millis();
+        int slot = grill::timer_list.start(name, (uint32_t)minutes * 60000UL, 0, now_ms);
+        if(slot < 0){
+            web::webserver.send(409, "application/json", "{\"error\": \"At most 6 timers\"}");
+            return;
+        }
+        add_timer_json(out.to<JsonObject>(), slot, now_ms);
+    }
+    serializeJson(out, api_json_buffer, sizeof(api_json_buffer));
+    web::webserver.send(201, "application/json", api_json_buffer);
+}
+
+// {"id": 3}
+void post_api_timers_cancel(){
+    if(!is_json_request()) { return; }
+    JsonDocument in;
+    if(deserializeJson(in, web::webserver.arg("plain")) != DeserializationError::Ok || !in["id"].is<int>()){
+        web::webserver.send(400, "application/json", "{\"error\": \"Send the id of a timer\"}");
+        return;
+    }
+    int id = in["id"].as<int>();
+    bool cancelled;
+    {
+        SharedLock lock;    // the timers
+        cancelled = id > 0 && id < 256 && grill::timer_list.cancel((uint8_t)id);
+    }
+    if(!cancelled){ web::webserver.send(404, "application/json", "{\"error\": \"No timer with that id\"}"); return; }
+    web::webserver.send(200, "application/json", "{\"success\": true}");
+}
+
+// Preflight for a cross-origin write. Answered without CORS headers, so the browser blocks it.
+void cors_api_timers(){
+    web::webserver.send(204);
+}
+
+// Updating from GitHub releases. The check runs in the background, installing restarts into an update mode.
+void get_api_update_latest(){
+    JsonDocument jsondoc;
+    updater::status_json(jsondoc.to<JsonObject>());
+    serializeJson(jsondoc, api_json_buffer, sizeof(api_json_buffer));
+    allow_cross_origin_read();
+    web::webserver.send(200, "application/json", api_json_buffer);
+}
+
+// Own food presets and hidden built-in ones, kept in NVS as JSON text
+// Both lists go out in one answer through the 6144 byte buffer (and an NVS string holds about 4000)
+const size_t PRESETS_STORE_MAX = 3000;
+const size_t HIDDEN_STORE_MAX  = 900;
+
+void get_api_presets(){
+    String saved, hidden;
+    {
+        SharedLock lock;    // the settings storage is also written by other tasks
+        saved  = config::settings_storage.isKey("presets") ? config::settings_storage.getString("presets") : "[]";
+        hidden = config::settings_storage.isKey("presets_hid") ? config::settings_storage.getString("presets_hid") : "[]";
+    }
+    JsonDocument doc, list;
+    JsonArray out_presets = doc["presets"].to<JsonArray>();
+    JsonArray out_hidden  = doc["hidden"].to<JsonArray>();
+    // Whatever was stored went through the same checks; anything unreadable shows as empty
+    if(deserializeJson(list, saved) != DeserializationError::Ok
+       || !presets::clean_presets(list.as<JsonVariantConst>(), out_presets).empty()){ out_presets.clear(); }
+    if(deserializeJson(list, hidden) != DeserializationError::Ok
+       || !presets::clean_hidden(list.as<JsonVariantConst>(), out_hidden).empty()){ out_hidden.clear(); }
+    serializeJson(doc, api_json_buffer, sizeof(api_json_buffer));
+    allow_cross_origin_read();
+    web::webserver.send(200, "application/json", api_json_buffer);
+}
+
+// {"presets": [...]} and/or {"hidden": [...]}: replaces the list(s) sent
+void post_api_presets(){
+    if(!is_json_request()) { return; }
+    if(web::webserver.hasArg("plain") == false) { web::webserver.send(400, "application/json", "{\"error\": \"empty body\"}"); return;}
+    const String& body = web::webserver.arg("plain");
+    if(body.length() >= sizeof(api_json_buffer)){
+        web::webserver.send(413, "application/json", "{\"error\": \"Too much to store, remove a few presets\"}");
+        return;
+    }
+
+    JsonDocument in;
+    if(deserializeJson(in, body) != DeserializationError::Ok || !in.is<JsonObject>()
+       || (in["presets"].isNull() && in["hidden"].isNull())){
+        web::webserver.send(400, "application/json", "{\"error\": \"Send presets and/or hidden\"}");
+        return;
+    }
+
+    String presets_text, hidden_text;
+    if(!in["presets"].isNull()){
+        JsonDocument clean;
+        std::string error = presets::clean_presets(in["presets"].as<JsonVariantConst>(), clean.to<JsonArray>());
+        if(!error.empty()){ web::webserver.send(400, "application/json", String("{\"error\": \"") + error.c_str() + "\"}"); return; }
+        serializeJson(clean, presets_text);
+    }
+    if(!in["hidden"].isNull()){
+        JsonDocument clean;
+        std::string error = presets::clean_hidden(in["hidden"].as<JsonVariantConst>(), clean.to<JsonArray>());
+        if(!error.empty()){ web::webserver.send(400, "application/json", String("{\"error\": \"") + error.c_str() + "\"}"); return; }
+        serializeJson(clean, hidden_text);
+    }
+    if(presets_text.length() > PRESETS_STORE_MAX || hidden_text.length() > HIDDEN_STORE_MAX){
+        web::webserver.send(413, "application/json", "{\"error\": \"Too much to store, remove a few presets\"}");
+        return;
+    }
+
+    bool stored = true;
+    {
+        SharedLock lock;
+        if(!presets_text.isEmpty()){ stored = config::settings_storage.putString("presets", presets_text) > 0 && stored; }
+        if(!hidden_text.isEmpty()){ stored = config::settings_storage.putString("presets_hid", hidden_text) > 0 && stored; }
+    }
+    if(!stored){
+        web::webserver.send(500, "application/json", "{\"error\": \"Couldn't store the presets\"}");
+        return;
+    }
+    get_api_presets();
+}
+
+void cors_api_presets(){
+    web::webserver.send(204);
+}
+
+void get_api_notify(){
+    JsonDocument jsondoc;
+    notify::status_json(jsondoc.to<JsonObject>());
+    serializeJson(jsondoc, api_json_buffer, sizeof(api_json_buffer));
+    allow_cross_origin_read();
+    web::webserver.send(200, "application/json", api_json_buffer);
+}
+
+// Sends a test message to the services that are set up. Like muting it needs no admin password: it
+// only goes to the chat the owner configured.
+void post_api_notify_test(){
+    if(!is_json_request()) { return; }
+
+    int status = notify::request_test();
+    if(status == 400){
+        web::webserver.send(400, "application/json", "{\"error\": \"No notifications are set up yet: save a service first\"}");
+        return;
+    }
+    if(status == 409){
+        web::webserver.send(409, "application/json", "{\"error\": \"The grill isn't connected to WiFi\"}");
+        return;
+    }
+    if(status == 429){
+        web::webserver.send(429, "application/json", "{\"error\": \"Sent a test less than 10 seconds ago\"}");
+        return;
+    }
+    web::webserver.send(202, "application/json", "{\"success\": true}");
+}
+
+void cors_api_notify_test(){
+    web::webserver.send(204);
+}
+
+void post_api_update_check(){
+    if(!is_json_request()) { return; }
+
+    int status = updater::request_check();
+    if(status == 409){
+        web::webserver.send(409, "application/json", "{\"error\": \"The grill isn't connected to WiFi\"}");
+        return;
+    }
+    if(status != 202){
+        web::webserver.send(429, "application/json", "{\"error\": \"Checked less than a minute ago\"}");
+        return;
+    }
+    web::webserver.send(202, "application/json", "{\"success\": true}");
+}
+
+void cors_api_update_check(){
+    web::webserver.send(204);
+}
+
+void post_api_update_install(){
+    if(!is_json_request()) { return; }
+
+    // Same admin check as post_api_settings
+    String admin_password = current_admin_password();
+    bool admin_authorized = admin_password.isEmpty()
+                         || web::webserver.authenticate("admin", admin_password.c_str());
+    if(!admin_authorized){
+        web::webserver.send(401, "application/json", "{\"error\": \"Wrong admin password\"}");
+        return;
+    }
+
+    JsonDocument jsondoc;
+    DeserializationError parse_error = deserializeJson(jsondoc, web::webserver.arg("plain"));
+    const char* version = jsondoc["version"] | "";
+    if(parse_error || version[0] == '\0'){
+        web::webserver.send(400, "application/json", "{\"error\": \"Body should be json with a version\"}");
+        return;
+    }
+
+    String error;
+    int status = updater::request_install(String(version), error);
+    if(status != 202){
+        JsonDocument reply;
+        reply["error"] = error;
+        String body;
+        serializeJson(reply, body);
+        web::webserver.send(status, "application/json", body);
+        return;
+    }
+
+    web::webserver.send(202, "application/json", "{\"success\": true}");
+    delay(1000);    // let the response go out before restarting into the update mode
+    ESP.restart();
+}
+
+void cors_api_update_install(){
+    web::webserver.send(204);
+}
+
+// Resetting a forgotten admin password. Starting shows a code on the grill's screen for 5 minutes;
+// sending that code with a new password (or none) replaces the admin password and keeps every other
+// setting. Reading the code needs someone at the grill, so neither call needs the old password.
+// Not available over MQTT.
+void post_api_admin_reset_start(){
+    if(!is_json_request()) { return; }
+
+    AdminReset::Start result;
+    uint32_t seconds_left = 0;
+    {
+        SharedLock lock;
+        if(config::admin_password.isEmpty()){
+            web::webserver.send(409, "application/json", "{\"error\": \"No admin password is set\"}");
+            return;
+        }
+        result = config::admin_reset.start(millis(), esp_random());
+        seconds_left = config::admin_reset.seconds_left(millis());
+    }
+    if(result == AdminReset::Start::LOCKED){
+        web::webserver.send(423, "application/json", "{\"error\": \"Too many wrong codes. Restart the grill to try again\"}");
+        return;
+    }
+    if(result == AdminReset::Start::TOO_SOON){
+        web::webserver.send(429, "application/json", "{\"error\": \"Wait a minute before asking for a new code\"}");
+        return;
+    }
+
+    display.wake();
+    if(result == AdminReset::Start::STARTED){ grill::buzzer.beep(1, 100); }
+    web::webserver.send(202, "application/json", "{\"seconds_left\": " + String(seconds_left) + "}");
+}
+
+void post_api_admin_reset(){
+    if(!is_json_request()) { return; }
+
+    JsonDocument jsondoc;
+    DeserializationError parse_error = deserializeJson(jsondoc, web::webserver.arg("plain"));
+    if(parse_error || !jsondoc["code"].is<const char*>()){
+        web::webserver.send(400, "application/json", "{\"error\": \"Body should be json with the code\"}");
+        return;
+    }
+    if(!jsondoc["admin_password"].isNull() && !jsondoc["admin_password"].is<const char*>()){
+        web::webserver.send(400, "application/json", "{\"error\": \"admin_password should be text\"}");
+        return;
+    }
+    String new_password = jsondoc["admin_password"] | "";
+    if(new_password.length() > 64){
+        web::webserver.send(400, "application/json", "{\"error\": \"admin_password can be at most 64 characters\"}");
+        return;
+    }
+
+    AdminReset::Check result;
+    int attempts_left;
+    {
+        SharedLock lock;
+        result = config::admin_reset.check(jsondoc["code"].as<const char*>(), millis());
+        attempts_left = config::admin_reset.active(millis()) ? config::admin_reset.attempts_left() : 0;
+        if(result == AdminReset::Check::OK){ config::admin_password = new_password; }
+    }
+
+    if(result == AdminReset::Check::NOT_ACTIVE){
+        web::webserver.send(410, "application/json", "{\"error\": \"The code is no longer valid, ask for a new one\"}");
+        return;
+    }
+    if(result == AdminReset::Check::WRONG){
+        String error = attempts_left > 0 ? "Wrong code" : "Wrong code. That was the last try, ask for a new one";
+        web::webserver.send(403, "application/json",
+                            "{\"error\": \"" + error + "\", \"attempts_left\": " + String(attempts_left) + "}");
+        return;
+    }
+
+    // Not under the lock, it takes the lock itself for the NVS writes
+    config::config_helper.save_settings();
+    Serial.println(new_password.isEmpty() ? "Admin password removed with a reset code" : "Admin password reset with a code");
+    web::webserver.send(200, "application/json", "{\"success\": true}");
+}
+
+// Takes the code off the screen, like a short press on the button. Harmless, so no password needed.
+void post_api_admin_reset_cancel(){
+    if(!is_json_request()) { return; }
+    {
+        SharedLock lock;
+        config::admin_reset.cancel();
+    }
+    web::webserver.send(200, "application/json", "{\"success\": true}");
+}
+
+void cors_api_admin_reset(){
+    web::webserver.send(204);
 }
 
 // Firmware updates, replaces ElegantOTA. upload_api_update runs for every chunk while the file comes
@@ -301,6 +687,8 @@ void post_api_update(){
 
     web::webserver.send(200, "application/json", "{\"success\": true}");
     Serial.println("Firmware update installed, restarting");
+    config::settings_storage.remove("upd_err");     // a manual update clears an old GitHub install error
+    save_resume_now();
     config::config_helper.save_off_reason("update");
     delay(1000);    // Let the response reach the browser
     ESP.restart();
@@ -375,8 +763,7 @@ void get_api_history(){
             SharedLock lock;    // the probes task writes the history
             connected        = probe_by_id(probe_id)->connected;
             history_snapshot = grill::probe_history[probe_id - 1];
-            // Same clock as record_history(): esp_timer_get_time() doesn't wrap at ~49.7 days like millis() does.
-            now_s            = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+            now_s            = grill::history_now_s();     // same clock as record_history()
         }
         if(!connected){ continue; }
 

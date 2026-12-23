@@ -22,7 +22,17 @@
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
   <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3.2 4.2M6.6 6.6C3.8 8.4 2 12 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+  <symbol id="i-timer" viewBox="0 0 24 24"><path d="M6 2h12M6 22h12M7 2c0 5 10 5 10 10S7 17 7 22M17 2c0 5-10 5-10 10s10 5 10 10"/></symbol>
   <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></symbol>
+  <symbol id="i-food-beef" viewBox="0 0 24 24"><path d="M3 3c0 2.5 1.5 4.5 4.5 4.5M21 3c0 2.5-1.5 4.5-4.5 4.5"/><path d="M7.5 15V9a1.5 1.5 0 0 1 1.5-1.5h6A1.5 1.5 0 0 1 16.5 9v6"/><path d="M7.5 9.5 4 11M16.5 9.5 20 11"/><rect x="6.5" y="14.5" width="11" height="6.5" rx="3.25"/><path d="M10 11h.01M14 11h.01M10.5 17.75h.01M13.5 17.75h.01"/></symbol>
+  <symbol id="i-food-lamb" viewBox="0 0 24 24"><path d="M6 17a3 3 0 0 1-1-5.8A3 3 0 0 1 8 7a3 3 0 0 1 5.5-.5A3 3 0 0 1 17 9"/><path d="M6 17h9a3 3 0 0 0 2-5"/><ellipse cx="19" cy="10.5" rx="2.5" ry="3"/><path d="M8 17v3M13 17v3"/></symbol>
+  <symbol id="i-food-pork" viewBox="0 0 24 24"><path d="M5 7 4 4l4 2M19 7l1-3-4 2"/><circle cx="12" cy="12.5" r="8"/><ellipse cx="12" cy="15" rx="3.5" ry="2.5"/><path d="M10.8 15h.01M13.2 15h.01M9 10.5h.01M15 10.5h.01"/></symbol>
+  <symbol id="i-food-poultry" viewBox="0 0 24 24"><path d="M7 6.5a3 3 0 0 1 6 0V9c3 0 6-1 8-3 0 6.5-3 11-8.5 11A5.5 5.5 0 0 1 7 11.5V9H4l3-2.5z"/><path d="M8 3.5 9 2l1 1.5L11 2l1 1.5M10.5 17v4.5M13.5 17v4.5M10 6.5h.01"/></symbol>
+  <symbol id="i-food-fish" viewBox="0 0 24 24"><path d="M2 12c3-5 8-6.5 12-5 2 .8 3.5 2.2 4.5 3.5L22 7v10l-3.5-3.5c-1 1.3-2.5 2.7-4.5 3.5-4 1.5-9 0-12-5z"/><path d="M6.5 11h.01"/></symbol>
+  <symbol id="i-food-sausage" viewBox="0 0 24 24"><path d="M17.5 3.5a3 3 0 0 1 3 3c0 7.7-6.3 14-14 14a3 3 0 0 1 0-6 8 8 0 0 0 8-8 3 3 0 0 1 3-3z"/><path d="M19 2.5l1-1M3.5 20.5l-1 1"/></symbol>
+  <symbol id="i-food-vegetables" viewBox="0 0 24 24"><path d="M14.5 9.5 4 20c-.5.5-1.5 0-1-1L13 8.5"/><path d="M13 8.5c1.6-1.6 4-1.2 5 0 1.2 1 1.6 3.4 0 5l-3.5 3.5"/><path d="M8 15l1.5 1.5M11 12l1.5 1.5"/><path d="M17 7l3-4M17 7l4-1M17 7l1-4"/></symbol>
+  <symbol id="i-food-pit" viewBox="0 0 24 24"><path d="M12 2c1 3 4 5 4 9a4 4 0 0 1-8 0c0-2 1-3 1-3 0 2 1 3 2 3 0-4 1-6 1-9z"/><path d="M8.5 9C6.5 11 6 13 6 15a6 6 0 0 0 12 0c0-2-.8-4-2.2-5.5"/></symbol>
+  <symbol id="i-food-other" viewBox="0 0 24 24"><path d="M5 3v6a2 2 0 0 0 4 0V3M7 3v18"/><path d="M18 3c-2 1.5-3 4.5-3 8h3v10"/></symbol>
 </svg>
 
 <header class="topbar">
@@ -56,16 +66,18 @@
       <span class="pill-text" id="signal-text"></span>
     </span>
   </div>
+  <div class="topbar-alerts">
+    <div class="alarm-mute-wrap" id="alarm-mute-wrap" role="alert" hidden>
+      <button type="button" class="alarm-mute-btn" id="alarm-mute-btn">
+        <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>
+        <span id="alarm-mute-text">Alarm. Tap to mute</span>
+      </button>
+    </div>
+    <div class="banner" id="offline-banner" role="alert" hidden>Can't reach the grill</div>
+  </div>
 </header>
 
-<div class="banner" id="offline-banner" role="alert" hidden>Can't reach the grill</div>
-
-<div class="alarm-mute-wrap" id="alarm-mute-wrap" role="alert" hidden>
-  <button type="button" class="alarm-mute-btn" id="alarm-mute-btn">
-    <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>
-    <span id="alarm-mute-text">Alarm — tap to mute</span>
-  </button>
-</div>
+<div class="app-message" id="app-message" role="status"></div>
 
 <main>
   <section class="view" id="view-grill" data-view="grill" aria-label="Grill" tabindex="-1"></section>
@@ -74,18 +86,26 @@
 </main>
 
 <script src="js/format.js"></script>
+<script src="js/food.js"></script>
+<script src="js/presets.js"></script>
 <script src="js/graph.js"></script>
 <script src="js/save.js"></script>
 <script src="js/api.js"></script>
 <script src="js/controls.js"></script>
+<script src="js/dialog.js"></script>
 <script src="js/app.js"></script>
 <script src="js/trend.js"></script>
 <script src="js/chart.js"></script>
+<script src="js/timers.js"></script>
 <script src="js/dashboard.js"></script>
+<script src="js/steprows.js"></script>
 <script src="js/editor.js"></script>
 <script src="js/settings.js"></script>
+<script src="js/notify.js"></script>
+<script src="js/presetcard.js"></script>
 <script src="js/network.js"></script>
 <script src="js/updater.js"></script>
+<script src="js/alarmsound.js"></script>
 <script src="js/about.js"></script>
 <script src="js/main.js"></script>
 </body>

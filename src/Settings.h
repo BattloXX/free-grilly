@@ -5,10 +5,13 @@
 
 #include "Probe.h"
 #include "History.h"
+#include "Timers.h"
+#include "ProbeSteps.h"
 #include "Buzzer.h"
 #include "Mqtt.h"
 #include "Opengrill.h"
 #include "GrillConfig.h"
+#include "Notify.h"
 
 namespace gpio{
 
@@ -70,7 +73,7 @@ namespace config{
 
     String grill_name                   = "";
     String grill_uuid                   = "";
-    String grill_firmware_version       = "26.12.22";
+    String grill_firmware_version       = "26.12.23";
 
     String temperature_unit             = "celcius";
     bool beep_enabled                   = true;
@@ -78,14 +81,36 @@ namespace config{
     bool beep_outside_target            = true;
     int  beep_volume                    = 5;
     int  beep_degrees_before            = 5;
+    bool beep_at_step                   = true;
+    int  lid_pause_minutes              = 5;     // range mode: minutes the "too low" alarm waits after a sharp drop, 0 = off
+
+    // ***********************************
+    // * Notifications
+    // ***********************************
+
+    String telegram_token               = "";    // never sent out, like the passwords
+    String telegram_chat_id             = "";
+    String ntfy_url                     = "";    // topic URL, like https://ntfy.sh/my-topic
+    String ntfy_token                   = "";    // optional access token, never sent out
+    String pushover_user                = "";    // user or group key, never sent out
+    String pushover_token               = "";    // application token, never sent out
+    String webhook_url                  = "";    // never sent out: it often holds a secret id
+    bool notify_ready                   = true;
+    bool notify_almost                  = true;
+    bool notify_outside                 = true;  // range mode: too hot or too cold
+    bool notify_stall                   = true;
+    bool notify_battery                 = true;
+    bool notify_timer                   = true;
+    bool notify_step                    = true;
 
     // ***********************************
     // * Buffers
     // ***********************************
 
-    int json_buffer_size                = 3000;
-    int mqtt_buffer_size                = 3000;
-    int opengrill_buffer_size           = 3000;
+    // The grill status with 8 probes, their steps and 6 timers needs up to ~4.7 KB
+    int json_buffer_size                = 6144;
+    int mqtt_buffer_size                = 6144;
+    int opengrill_buffer_size           = 6144;
 
     // ***********************************
     // * Mqtt
@@ -102,6 +127,7 @@ namespace config{
     String mqtt_topic                   = "grilly-plus";
     String mqtt_user                    = "";
     String mqtt_password                = "";
+    bool   mqtt_ha_discovery            = true;  // announce the grill to Home Assistant
 
     // ***********************************
     // * Opengrill
@@ -147,6 +173,7 @@ namespace config{
     String local_ap_ssid                = "";
     String local_ap_password            = "";
     String admin_password               = "";   // Protects ota updates, open when empty
+    AdminReset admin_reset;
 
     String local_ap_ip                  = "";
     String local_ap_subnet              = "";
@@ -188,7 +215,6 @@ namespace grill{
     bool wifi_connected                 = false;
     char wifi_ip[16]                    = "";
     int wifi_signal                     = -99;
-    bool internet_connectivity          = false;
     char hostname[32]                   = "";
 
     // ***********************************
@@ -231,6 +257,9 @@ namespace grill{
     // Bitmask of probes that caused the current alarm, bit (n-1) for probe n. Written only by
     // task_alarm, cleared with alarm_sounding once the alarm is finished or muted.
     volatile uint8_t alarm_probes       = 0;
+    volatile uint8_t alarm_timers       = 0;
+    timers::TimerList timer_list;
+    steps::StepAlerts step_alerts;
 
     // ***********************************
     // * Probes
@@ -247,6 +276,9 @@ namespace grill{
 
     history::ProbeHistory probe_history[8];
     history::CookSession cook_session;
+    volatile uint32_t history_base_s       = 0;
+    volatile int32_t  resumed_off_s        = -1;
+    volatile bool     resume_save_requested = false;
 }
 
 namespace web{
@@ -271,11 +303,11 @@ namespace task{
     // Probes and alarm used about 600 of 1000 bytes with little margin for the lock and float math,
     // battery about 1150 of 2000 with its serial logging. Heap has well over 100 KB free.
     int alarmStackSize        = 2048;
-    int batteryStackSize      = 3072;
+    int batteryStackSize      = 5120;   // the low-battery switch-off saves the cook to flash
     int mqttStackSize         = 8000;
     int opengrillStackSize    = 8000;
     int powerbuttonStackSize  = 10000; //Needed to be able to handle factory reset
-    int probesStackSize       = 3072;   // room for the history and eta calculation
+    int probesStackSize       = 5120;   // room for the history and eta calculation, and saving the cook to flash
     int screenStackSize       = 3000;
     int webserverStackSize    = 8000;
     int stackmonitorStackSize = 4000;

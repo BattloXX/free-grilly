@@ -12,8 +12,10 @@
 #include "Opengrill.h"
 #include "SharedLock.h"
 
-// Set this to config::json_buffer_size, cant do this dynamically
-char mqtt_opengrill_buffer[3000];
+// Allocated once a server is set and kept from then on, so a grill without Opengrill doesn't pay for
+// it and the heap isn't cut up by freeing and allocating it again. Same size as config::json_buffer_size.
+constexpr size_t OPENGRILL_JSON_BUFFER_SIZE = 6144;
+char* mqtt_opengrill_buffer = nullptr;
 
 void Opengrill::setup(String opengrill_server, int mqtt_port){
 
@@ -32,7 +34,13 @@ void Opengrill::setup(String opengrill_server, int mqtt_port){
 
     Opengrill::server_host            = opengrill_server;
     Opengrill::setServer(Opengrill::server_host.c_str(), mqtt_port);
-    Opengrill::setBufferSize(config::opengrill_buffer_size);
+    if(opengrill_server != ""){
+        Opengrill::setBufferSize(config::opengrill_buffer_size);   // the client's message buffer, 256 bytes until now
+        if(mqtt_opengrill_buffer == nullptr){
+            mqtt_opengrill_buffer = (char*)malloc(OPENGRILL_JSON_BUFFER_SIZE);
+            if(mqtt_opengrill_buffer == nullptr){ Serial.println("Opengrill: not enough memory for the message buffer"); }
+        }
+    }
 
     // Needed because otherwise we'd have to use static members
     // https://blog.mbedded.ninja/programming/languages/c-plus-plus/callbacks/#stdfunction-with-stdbind
@@ -41,11 +49,13 @@ void Opengrill::setup(String opengrill_server, int mqtt_port){
 }
 
 void Opengrill::publish_grill(){
+    if(mqtt_opengrill_buffer == nullptr){ return; }
     config::json_handler.load_opengrill_grill(mqtt_opengrill_buffer);
     Opengrill::publish(Opengrill::pub_topic_grill.c_str(), mqtt_opengrill_buffer);
 }
 
 void Opengrill::publish_probes(){
+    if(mqtt_opengrill_buffer == nullptr){ return; }
     config::json_handler.load_opengrill_probes(mqtt_opengrill_buffer);
     Opengrill::publish(Opengrill::pub_topic_probes.c_str(), mqtt_opengrill_buffer, true);
 }
@@ -79,7 +89,7 @@ void Opengrill::receive_callback(char* topic, byte* payload, unsigned int length
     if(!is_grill && !is_probes){ return; }
 
     jsonResult result = {false, "Message is too large"};
-    if(length < sizeof(mqtt_opengrill_buffer)){
+    if(mqtt_opengrill_buffer != nullptr && length < OPENGRILL_JSON_BUFFER_SIZE){
         memcpy(mqtt_opengrill_buffer, payload, length);
         mqtt_opengrill_buffer[length] = '\0';
 

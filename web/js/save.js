@@ -46,4 +46,21 @@ function createSaver({
   return { change, flush, hasPending };
 }
 
-if (typeof module === "object" && module.exports) module.exports = { createSaver };
+// After a refused save, puts the controls back on what the grill has. When the grill can't be reached
+// there is nothing newer, so it goes back to the probe as last loaded: the typed value was not saved.
+// load() gets the probe from the grill, last is the last probe loaded, apply(probe) fills the controls.
+// Returns where the values came from: "grill", "last", "none" or "skipped".
+async function restoreProbe({ load, last, apply, stillWanted = () => true }) {
+  let probe;
+  try {
+    probe = await load();
+  } catch (error) {
+    probe = undefined;
+  }
+  if (!stillWanted()) return "skipped";
+  if (probe) { apply(probe); return "grill"; }
+  if (last) { apply(last); return "last"; }
+  return "none";
+}
+
+if (typeof module === "object" && module.exports) module.exports = { createSaver, restoreProbe };

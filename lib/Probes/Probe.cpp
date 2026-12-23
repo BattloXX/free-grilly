@@ -3,6 +3,7 @@
 #include <math.h>
 #include <algorithm>
 #include <chrono>
+#include "esp_timer.h"
 
 #include "Config.h"
 #include "Buzzer.h"
@@ -125,7 +126,7 @@ float Probe::calculate_temperature() {
         if (Probe::state_change_readings >= READINGS_TO_CHANGE_STATE) {
             Probe::state_change_readings = 0;
             Probe::connected = reading_connected;
-            if (Probe::connected){Probe::connected_time = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
+            if (Probe::connected){Probe::connected_time = (long)(esp_timer_get_time() / 1000000LL);}
         }
     } else {
         Probe::state_change_readings = 0;
@@ -182,8 +183,9 @@ void Probe::check_temperature_status(){
             //* Ready temperature beep + alarm. has_beeped is also set when the alarm is switched off,
             //* so switching it on later doesn't sound an alarm for a target that was already reached.
             if(Probe::temperature >= Probe::target_temperature && Probe::has_beeped == false){
-                Probe::has_beeped = true;
-                Probe::alarm      = config::beep_on_ready;
+                Probe::has_beeped     = true;
+                Probe::alarm          = config::beep_on_ready;
+                Probe::reached_target = true;   // also with the beep off: the rest timer still starts
             }
 
             //* Reset the alarm and beep if the temperature drops way too low
@@ -212,8 +214,18 @@ void Probe::check_temperature_status(){
         } else {
             //* Temperature range mode
 
+            //* Too low only counts once it lasted LOW_CONFIRM_MS and the lid isn't open: an opened lid
+            //* drops the temperature within seconds, the history needs up to 20 s to notice the drop.
+            bool too_low = Probe::temperature < Probe::minimum_temperature;
+            // A separate flag instead of 0 meaning "not low": millis() | 1 could lie 1 ms in the future,
+            // and the unsigned millis() - low_since_ms then wrapped to ~49 days, confirming right away
+            if(!too_low){ Probe::is_low = false; }
+            else if(!Probe::is_low){ Probe::is_low = true; Probe::low_since_ms = millis(); }
+            bool low_confirmed = too_low && !Probe::lid_open &&
+                (config::lid_pause_minutes <= 0 || millis() - Probe::low_since_ms >= Probe::LOW_CONFIRM_MS);
+
             //* Alarm and Beep if outside
-            if((Probe::temperature < Probe::minimum_temperature || Probe::temperature > Probe::target_temperature ) && Probe::has_beeped_outside == false){
+            if((low_confirmed || Probe::temperature > Probe::target_temperature ) && Probe::has_beeped_outside == false){
                 Probe::has_beeped_outside = true;
                 Probe::alarm              = config::beep_outside_target;
             }
@@ -231,6 +243,15 @@ void Probe::check_temperature_status(){
 void Probe::set_name(String probe_name){
     SharedLock lock;    // name is read by the screen, web, mqtt and opengrill tasks
     Probe::name = probe_name;
+}
+
+void Probe::set_type_icon(String type_icon){
+    SharedLock lock;    // type_icon is read by the screen, web and mqtt tasks
+    Probe::type_icon = type_icon;
+}
+
+void Probe::set_rest_minutes(int minutes){
+    Probe::rest_minutes = minutes;
 }
 
 void Probe::set_offset(float offset_celcius){
@@ -294,10 +315,22 @@ void Probe::set_temperature(float target_temperature, float minimum_temperature)
     // that already went off.
     if(!temperatures_changed){ return; }
 
+    Probe::steps.rearm();   // steps already passed are done without firing
+
     if(minimum_temperature <= 0.0){
         Probe::has_beeped        = false;
         Probe::has_beeped_before = false;
     } else {
         Probe::has_beeped_outside = false;
     }
+}
+
+uint8_t Probe::beep_flags() const {
+    return (has_beeped ? 1 : 0) | (has_beeped_before ? 2 : 0) | (has_beeped_outside ? 4 : 0);
+}
+
+void Probe::restore_beep_flags(uint8_t flags){
+    has_beeped         = flags & 1;
+    has_beeped_before  = flags & 2;
+    has_beeped_outside = flags & 4;
 }
