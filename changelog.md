@@ -1,6 +1,7 @@
 # Changelog (firmware only)
 
-## Unreleased
+## 26.12.23.1
+Fixes a crash in 26.12.23. Install it from Settings > Firmware updates.
 
 ### Fixes
 - `GET /api/events` no longer crashes the grill: the status outgrew the stream's fixed 3000 byte buffer in 26.12.23. The buffer now follows the size of the status buffer
