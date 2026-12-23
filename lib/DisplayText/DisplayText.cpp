@@ -41,39 +41,50 @@ namespace {
     };
 #endif
 
-    // UTF-8 umlauts to ASCII
-    std::string ascii(const char* text){
+    // Appends text at out[length] with UTF-8 umlauts as ASCII, returns the new length
+    size_t append(char* out, size_t size, size_t length, const char* text){
         static const Entry LETTERS[] = {
             {"\xC3\xA4", "ae"}, {"\xC3\xB6", "oe"}, {"\xC3\xBC", "ue"}, {"\xC3\x9F", "ss"},
             {"\xC3\x84", "Ae"}, {"\xC3\x96", "Oe"}, {"\xC3\x9C", "Ue"},
         };
-        std::string out;
-        while(*text){
+        while(*text && length + 1 < size){
             const char* letter = nullptr;
             if((unsigned char)*text == 0xC3){
                 for(const Entry& entry : LETTERS){
                     if(strncmp(text, entry.english, 2) == 0){ letter = entry.translated; break; }
                 }
             }
-            if(letter){ out += letter; text += 2; }
-            else { out += *text++; }
+            if(letter){
+                if(length + 2 >= size){ break; }
+                out[length++] = letter[0];
+                out[length++] = letter[1];
+                text += 2;
+            } else {
+                out[length++] = *text++;
+            }
         }
-        return out;
+        out[length] = '\0';
+        return length;
     }
 }
 
-std::string translate(const char* text){
-    if(text == nullptr){ return ""; }
+const char* translate(const char* text, char* out, size_t size){
+    out[0] = '\0';
+    if(text == nullptr){ return out; }
 #ifndef GRILLY_LANG_EN
     for(const Entry& entry : TEXTS){
-        if(strcmp(text, entry.english) == 0){ return entry.translated; }
+        if(strcmp(text, entry.english) == 0){ append(out, size, 0, entry.translated); return out; }
     }
     for(const Entry& entry : PREFIXES){
         size_t length = strlen(entry.english);
-        if(strncmp(text, entry.english, length) == 0){ return entry.translated + ascii(text + length); }
+        if(strncmp(text, entry.english, length) == 0){
+            append(out, size, append(out, size, 0, entry.translated), text + length);
+            return out;
+        }
     }
 #endif
-    return ascii(text);
+    append(out, size, 0, text);
+    return out;
 }
 
 }

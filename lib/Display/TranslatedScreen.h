@@ -12,11 +12,16 @@ public:
     using Screen::print;
 
     u8g2_uint_t drawStr(u8g2_uint_t x, u8g2_uint_t y, const char* text){
-        return Screen::drawStr(x, y, display_text::translate(text).c_str());
+        char shown[display_text::TEXT_SIZE];
+        return Screen::drawStr(x, y, display_text::translate(text, shown, sizeof(shown)));
     }
     u8g2_uint_t getStrWidth(const char* text){
-        return Screen::getStrWidth(display_text::translate(text).c_str());
+        char shown[display_text::TEXT_SIZE];
+        return Screen::getStrWidth(display_text::translate(text, shown, sizeof(shown)));
     }
-    size_t print(const String& text){ return Screen::print(display_text::translate(text.c_str()).c_str()); }
-    size_t print(const char* text)  { return Screen::print(display_text::translate(text).c_str()); }
+    size_t print(const char* text){
+        char shown[display_text::TEXT_SIZE];
+        return Screen::print(display_text::translate(text, shown, sizeof(shown)));
+    }
+    size_t print(const String& text){ return print(text.c_str()); }
 };

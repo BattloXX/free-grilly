@@ -1,8 +1,12 @@
+#include <string>
 #include <string.h>
 #include <unity.h>
 #include "DisplayText.h"
 
-using display_text::translate;
+static std::string translate(const char* text, size_t size = display_text::TEXT_SIZE){
+    char out[display_text::TEXT_SIZE];
+    return display_text::translate(text, out, size);
+}
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -35,6 +39,12 @@ void test_umlauts(void){
     check("cut \xC3", "cut \xC3");     // fit() can cut a letter in half
 }
 
+void test_cut_off(void){
+    TEST_ASSERT_EQUAL_STRING("Brisk", translate("Brisket", 6).c_str());
+    TEST_ASSERT_EQUAL_STRING("abc", translate("abc\xC3\xBC", 5).c_str());     // no half umlaut
+    TEST_ASSERT_EQUAL(display_text::TEXT_SIZE - 1, translate(std::string(300, 'x').c_str()).size());
+}
+
 // Display.cpp draws boxes with a fixed width around these
 void test_labels_keep_their_width(void){
     for(const char* label : {"READY", "HIGH", "LOW", "LID", "No probes", "Detected"}){
@@ -49,6 +59,7 @@ int main(int, char**){
     RUN_TEST(test_texts_that_go_on);
     RUN_TEST(test_unknown_text_stays);
     RUN_TEST(test_umlauts);
+    RUN_TEST(test_cut_off);
     RUN_TEST(test_labels_keep_their_width);
     return UNITY_END();
 }
