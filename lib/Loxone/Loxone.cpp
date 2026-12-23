@@ -17,7 +17,7 @@ Snapshot build_snapshot(){
     SharedLock lock; Snapshot s;
     s.battery=grill::battery_percentage; s.charging=grill::battery_charging; s.alarm=grill::alarm_sounding;
     s.auto_off_in=grill::auto_off_in_seconds.load(); s.off_drain_ua=grill::off_drain_ua;
-    s.off_hours=grill::off_seconds/3600.0f; s.off_reason=grill::last_off_reason; s.online=!offline;
+    s.off_hours=grill::off_seconds/3600.0f; strlcpy(s.off_reason,grill::last_off_reason,sizeof(s.off_reason)); s.online=!offline;
     Probe* probes[]={&grill::probe_1,&grill::probe_2,&grill::probe_3,&grill::probe_4,&grill::probe_5,&grill::probe_6,&grill::probe_7,&grill::probe_8};
     for(int i=0;i<8;i++){ auto& p=*probes[i]; auto& d=s.probes[i]; d.connected=p.connected; d.temp=p.temperature; d.target=p.target_temperature; d.eta_min=p.eta_seconds<0?-1:p.eta_seconds/60; d.alarm=(grill::alarm_probes & (1<<i))!=0; }
     return s;
@@ -37,10 +37,15 @@ void integration_tick(){
             resolved=WiFi.hostByName(host.c_str(),ip)==1;
         }
         if(resolved){
-            std::string packet;
-            auto send=[&](){ if(packet.empty()) return; udp.beginPacket(ip,port); udp.write((const uint8_t*)packet.data(),packet.size()); udp.endPacket(); packet.clear(); };
-            if(stopping) packet="online=0";
-            else for(auto& v:udp_state.changed(s,millis())) { auto item=v.loxone+"="+v.value; if(packet.size()+item.size()+1>=1400) send(); if(!packet.empty()) packet+=';'; packet+=item; }
+            // "key=value;key=value". All values together are about 700 bytes
+            static char packet[1024]; size_t length=0;
+            auto send=[&](){ if(length==0) return; udp.beginPacket(ip,port); udp.write((const uint8_t*)packet,length); udp.endPacket(); length=0; };
+            if(stopping) length=snprintf(packet,sizeof(packet),"online=0");
+            else udp_state.changed(s,millis(),[&](const FlatValue& v){
+                if(length+sizeof(v.loxone)+sizeof(v.value)+2>=sizeof(packet)) send();
+                length+=snprintf(packet+length,sizeof(packet)-length,"%s%s=%s",length?";":"",v.loxone,v.value);
+                return true;
+            });
             send();
         }
     }

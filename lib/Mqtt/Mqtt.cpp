@@ -268,6 +268,10 @@ bool Mqtt::connect_once(){
 }
 
 void Mqtt::publish_flat(const Snapshot& s){
-    for(auto& v:flat_state.changed(s,millis())) if(!publish((base_topic+"/state/"+v.key.c_str()).c_str(),v.value.c_str(),true)) {flat_state.reset(); break;}
+    char topic[160];
+    flat_state.changed(s, millis(), [&](const FlatValue& v){
+        snprintf(topic, sizeof(topic), "%s/state/%s", base_topic.c_str(), v.key);
+        return publish(topic, v.value, true);
+    });
 }
 void Mqtt::publish_offline(){ publish((base_topic+"/status").c_str(),"offline",true); publish((base_topic+"/state/online").c_str(),"0",true); disconnect(); }

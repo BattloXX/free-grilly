@@ -1,5 +1,10 @@
 # Changelog (firmware only)
 
+## Unreleased
+
+### Fixes
+- With MQTT set up, the grill no longer restarts when memory is short, like during the update check 30 seconds after connecting. The flat MQTT and Loxone values asked for several KB every second and a refused request ended in a restart; they no longer use the heap
+
 ## 26.12.23.1
 Fixes a crash in 26.12.23. Install it from Settings > Firmware updates.
 
