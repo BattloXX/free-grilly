@@ -1,10 +1,12 @@
 # Changelog (firmware only)
 
-## 26.12.23.1
-Fixes a crash in 26.12.23. Install it from Settings > Firmware updates.
+## Unreleased
 
 ### New
 - The web app and the grill's screen are in German. The sources stay English: the texts are translated at build time from `i18n/de.json` and `lib/DisplayText`. `GRILLY_LANG=en` builds the English firmware
+
+## 26.12.23.1
+Fixes a crash in 26.12.23. Install it from Settings > Firmware updates.
 
 ### Fixes
 - `GET /api/events` no longer crashes the grill: the status outgrew the stream's fixed 3000 byte buffer in 26.12.23. The buffer now follows the size of the status buffer
