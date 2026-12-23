@@ -1,6 +1,7 @@
 # Changelog (firmware only)
 
-## Unreleased
+## 26.12.23.1
+Fixes a crash in 26.12.23. Install it from Settings > Firmware updates.
 
 ### New
 - The web app and the grill's screen are in German. The sources stay English: the texts are translated at build time from `i18n/de.json` and `lib/DisplayText`. `GRILLY_LANG=en` builds the English firmware
