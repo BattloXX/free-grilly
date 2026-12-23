@@ -280,6 +280,7 @@ void task_webserver(void* pvParameters) {
             last_power_saving_check = millis();
             loop_power_saving();
         }
+        loop_wifi_roaming();
         delay(2);
     }
 }

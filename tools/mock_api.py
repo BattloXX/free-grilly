@@ -328,7 +328,7 @@ def grill():
         "uptime_seconds": int(time.time() - START), "cook_session": {"id": "c-1a2b3c4d-0001"},
         "clock_known": CLOCK_KNOWN, "resumed_off_s": RESUMED_OFF_S,
         "wifi_connected": True, "wifi_ssid": SETTINGS["wifi_ssid"],
-        "wifi_ip": "192.168.1.50", "wifi_signal": -58,
+        "wifi_ip": "192.168.1.50", "wifi_signal": -58, "wifi_bssid": "A4:2B:B0:12:34:56",
         "local_ap_ssid": SETTINGS["local_ap_ssid"], "local_ap_ip": SETTINGS["local_ap_ip"], "temperature_unit": SETTINGS["temperature_unit"],
         "timers": timers_status(),
         "alarm_sounding": ALARM_SOUNDING,

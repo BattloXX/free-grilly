@@ -136,6 +136,7 @@ Grilly+ is a fork of [Free-Grilly](https://github.com/epiecs/free-grilly) by [Ep
 ### Connectivity
 - **Two ways in:** the grill's own hotspot (`http://192.168.200.10`) and your home WiFi.
 - **Find it by name:** `http://grilly-plus-xxxxxxxx.local`, on both networks. The exact name is on the Info screen and the About page. (Some Android browsers don't resolve `.local` names; the IP address always works.)
+- **Roaming.** With several access points for the same WiFi network, the grill moves to the strongest one.
 - **Static IP or DHCP.** A static IP that's missing a gateway falls back to DHCP instead of making the grill unreachable.
 - **MQTT** and a **local REST API**. See [Integrations](#integrations).
 - **Opengrill (experimental):** support for the upcoming Opengrill server by [Epiecs](https://github.com/epiecs). It isn't public yet, so leave the Opengrill setting empty.
