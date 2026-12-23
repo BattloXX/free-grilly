@@ -1,6 +1,7 @@
 # Changelog (firmware only)
 
-## Unreleased
+## 26.12.23
+Merged with upstream Grilly+ 2026-12-21.1. Not yet hardware-tested. Install it from Settings > Firmware updates with the `-ota.bin` file.
 
 ### Firmware
 - Merged upstream bardesss/grilly-plus up to 2026-12-21.1: updating from GitHub, timers and steps, a cook that carries on after a restart, notifications (Telegram, ntfy, Pushover, webhook), Home Assistant discovery, admin password reset, a minified web page and the UI review. Updates and the About links now point at BattloXX/free-grilly
