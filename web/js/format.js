@@ -42,6 +42,7 @@ const Format = (() => {
   }
 
   // The firmware reports -1 when it can't work out a current; the other two values tell why
+  // The gauge counts whole mAh, so 10 h off resolves about 100 µA
   function offDrain(drainUa, hours, dropMah) {
     if (!isNumber(drainUa) || !isNumber(hours) || hours <= 0) return "not measured yet";
     if (hours < 1) return "unknown — off for " + hours.toFixed(1) + " h, needs ≥ 1 h";
@@ -55,7 +56,7 @@ const Format = (() => {
     const current = drainUa >= 1000 ? (drainUa / 1000).toFixed(1) + " mA" : Math.round(drainUa) + " µA";
     const rating = drainUa < 150 ? "good" : drainUa <= 1000 ? "elevated" : "check hardware";
     return current + " over " + hours.toFixed(1) + " h — " + rating +
-      (hours < 12 ? " (needs ≥ 12 h off to be meaningful)" : "");
+      (hours < 10 ? " (needs ≥ 10 h off to be meaningful)" : "");
   }
 
   // Free heap, its largest block and the lowest free heap since the start, in bytes. A secure

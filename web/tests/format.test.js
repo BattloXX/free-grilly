@@ -122,7 +122,9 @@ test("off drain formats milliamps, microamps, zero and unknown readings", () => 
   assert.equal(Format.offDrain(1001, 12), "1.0 mA over 12.0 h — check hardware");
   assert.equal(Format.offDrain(3200, 18.5), "3.2 mA over 18.5 h — check hardware");
   assert.equal(Format.offDrain(45, 30), "45 µA over 30.0 h — good");
-  assert.equal(Format.offDrain(0, 1), "0 µA over 1.0 h — good (needs ≥ 12 h off to be meaningful)");
+  assert.equal(Format.offDrain(0, 1), "0 µA over 1.0 h — good (needs ≥ 10 h off to be meaningful)");
+  assert.equal(Format.offDrain(979, 11.2), "979 µA over 11.2 h — elevated");
+  assert.equal(Format.offDrain(979, 9.9), "979 µA over 9.9 h — elevated (needs ≥ 10 h off to be meaningful)");
   assert.equal(Format.offDrain(1000, 24), "1.0 mA over 24.0 h — elevated");
 });
 
