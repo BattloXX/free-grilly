@@ -67,11 +67,6 @@ void setup_api_routes()
     web::webserver.on("/api/history/clear", HTTP_POST, post_api_history_clear);
     web::webserver.on("/api/history/clear", HTTP_OPTIONS, cors_api_history_clear);
 
-    web::webserver.on("/api/update/latest", HTTP_GET, get_api_update_latest);
-    web::webserver.on("/api/update/check", HTTP_POST, post_api_update_check);
-    web::webserver.on("/api/update/check", HTTP_OPTIONS, cors_api_update_check);
-    web::webserver.on("/api/update/install", HTTP_POST, post_api_update_install);
-    web::webserver.on("/api/update/install", HTTP_OPTIONS, cors_api_update_install);
 
     web::webserver.on("/api/timers", HTTP_POST, post_api_timers);
     web::webserver.on("/api/timers", HTTP_OPTIONS, cors_api_timers);
@@ -311,7 +306,8 @@ void cors_api_timers(){
     web::webserver.send(204);
 }
 
-// Updating from GitHub releases. The check runs in the background, installing restarts into an update mode.
+// Updating from GitHub releases: not used in this fork, the routes are not registered. The TLS connection
+// needs more memory than the grill has left. Kept so that upstream merges stay simple. The check runs in the background, installing restarts into an update mode.
 void get_api_update_latest(){
     JsonDocument jsondoc;
     updater::status_json(jsondoc.to<JsonObject>());

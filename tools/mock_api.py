@@ -679,7 +679,7 @@ def handle(method, path, body, headers=None, query=""):
     if method == "GET" and path == "/api/info":
         capabilities = ["history", "eta", "clear_history", "alarm_mute", "alarm_probes",
                         "alarm_probe_mute", "calibration_offset", "diagnostics", "ota_upload", "cook_session", "power_saving",
-                        "github_update", "admin_reset", "timers", "steps"]
+                        "admin_reset", "timers", "steps"]
         if ADMIN_PASSWORD:
             capabilities.append("ota_auth")
         return 200, {

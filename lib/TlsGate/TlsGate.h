@@ -8,6 +8,9 @@ namespace tls {
 // Creates the lock. Call once in setup(), before any task can connect.
 void setup();
 
+// True while an HTTPS connection has its turn. Work that needs several KB can wait for it to finish.
+bool busy();
+
 // Held for the life of one HTTPS connection: waits up to wait_ms for another connection to finish,
 // then up to HEAP_WAIT_MS for enough memory, and logs the heap it got. Declare it before the
 // WiFiClientSecure, so the connection is closed before the turn is given back.
