@@ -438,7 +438,12 @@ components:
             - "number"
             - "null"
           format: float
-          description: The minimum temperature in Celcius/Fahrenheit according to the settings. Used for temperature ranges. Above 0 the probe is in range mode and alarms when the temperature leaves minimum..target. 0 or below means target mode, which alarms once when the target is reached.
+          description: >
+            The minimum temperature in Celsius/Fahrenheit. A positive minimum and target enable range mode,
+            with the target as the maximum and an alarm when the temperature leaves the range. With a positive
+            target, a minimum of 0 or below selects target mode, which alarms when the target is reached.
+            When POST sends only the minimum and it is at or above a positive target, the target is raised to
+            minimum plus one degree. With the target off, the minimum is stored for the next positive target.
           default: 0
           examples:
             - 25.50
@@ -448,7 +453,10 @@ components:
             - "number"
             - "null"
           format: float
-          description: The target temperature in Celcius/Fahrenheit according to the settings.
+          description: >
+            The target temperature in Celsius/Fahrenheit. When POST sends only the target, a value of 0 or
+            below clears the minimum. A positive value at or below the current minimum lowers the minimum to
+            target minus one degree, with a floor of 0. When POST sends both limits, their values are stored as supplied.
           default: 0
           examples:
             - 25.50
