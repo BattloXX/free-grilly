@@ -10,6 +10,16 @@ namespace {
     void flag(FlatValue& out, bool v)    { snprintf(out.value,sizeof(out.value),"%s",v?"1":"0"); }
 }
 
+int probe_state(const Snapshot::Probe& p) {
+    if(!p.connected || !(p.target>0)) return 0;
+    if(p.min>0) {
+        if(p.temp<p.min) return p.lid_open?6:4;
+        if(p.temp>p.target) return 5;
+        return 3;
+    }
+    return p.temp>=p.target?2:1;
+}
+
 bool FlatState::value(const Snapshot& s, size_t index, FlatValue& out) {
     out.threshold=0;
     if(index<8) {
@@ -31,8 +41,8 @@ bool FlatState::value(const Snapshot& s, size_t index, FlatValue& out) {
     if(index>=COUNT) return false;
 
     struct Field {const char* mqtt; const char* lox; float threshold;};
-    static const Field FIELDS[]={{"temp","temp",0.5f},{"connected","conn",0},{"target","target",0},{"eta_min","eta",1.0f},{"alarm","alarm",0}};
-    const int probe=(index-8)/5, field=(index-8)%5;
+    static const Field FIELDS[]={{"temp","temp",0.5f},{"connected","conn",0},{"target","target",0},{"eta_min","eta",1.0f},{"alarm","alarm",0},{"min","min",0},{"state","state",0}};
+    const int probe=(index-8)/FIELDS_PER_PROBE, field=(index-8)%FIELDS_PER_PROBE;
     const auto& p=s.probes[probe];
     if(field==0 && !p.connected) return false;
     snprintf(out.key,sizeof(out.key),"probe/%d/%s",probe+1,FIELDS[field].mqtt);
@@ -44,6 +54,8 @@ bool FlatState::value(const Snapshot& s, size_t index, FlatValue& out) {
         case 2: decimal(out,p.target); break;
         case 3: number(out,p.eta_min); break;
         case 4: flag(out,p.alarm); break;
+        case 5: decimal(out,p.target>0?p.min:0); break;
+        case 6: number(out,probe_state(p)); break;
     }
     return true;
 }
@@ -57,7 +69,7 @@ bool FlatState::differs(const FlatValue& v, const char* before) {
 void FlatState::copy(char (&to)[16], const char (&from)[16]) { std::memcpy(to,from,sizeof(to)); }
 
 std::string to_loxone_text(const Snapshot& s,char sep) {
-    std::string out; out.reserve(1024);
+    std::string out; out.reserve(1200);    // Up to 1141 bytes with all formatted values at full width
     FlatValue v;
     for(size_t i=0;i<FlatState::COUNT;i++) {
         if(!FlatState::value(s,i,v)) continue;

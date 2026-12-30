@@ -1,8 +1,11 @@
 # Changelog (firmware only)
 
-## Unreleased
+## 26.12.30
+Fixes restarts that also kept the screen on. Install it from Settings > Firmware updates with the `-ota.bin` file, or with the Android app.
 
 ### New
+- Loxone and MQTT expose each probe's minimum and range status, including lid-open detection
+- Loxone and MQTT can set the minimum and maximum separately in either order
 - `GET /api/crash` tells where the last crash happened, also after an update or switching off. Only addresses, no memory contents
 
 ### Fixes

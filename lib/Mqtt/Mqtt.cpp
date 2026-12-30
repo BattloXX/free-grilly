@@ -162,10 +162,10 @@ void Mqtt::receive_callback(char* topic, byte* payload, unsigned int length){
         else if(command.startsWith("probe/") && command.length()>8 && command[6]>='1' && command[6]<='8' && command[7]=='/') {
             int n=command[6]-'0'; String action=command.substring(8);
             if(action=="mute") config::alarm_mute_probes.fetch_or(1<<(n-1));
-            else if(action=="target") {
-                char* end; float target=strtof(value.c_str(),&end);
-                if(end==value.c_str() || *end || !std::isfinite(target)) result={false,"Invalid target"};
-                else { JsonDocument doc; auto item=doc.add<JsonObject>(); item["probe_id"]=n; item["target_temperature"]=target;
+            else if(action=="target" || action=="min") {
+                bool minimum=action=="min"; char* end; float limit=strtof(value.c_str(),&end);
+                if(end==value.c_str() || *end || !std::isfinite(limit)) result={false,minimum?"Invalid minimum":"Invalid target"};
+                else { JsonDocument doc; auto item=doc.add<JsonObject>(); item["probe_id"]=n; item[minimum?"minimum_temperature":"target_temperature"]=limit;
                     String body; serializeJson(doc,body); result=config::json_handler.save_json_probes(body.begin()); }
             } else result={false,"Unknown command"};
         } else result={false,"Invalid command"};

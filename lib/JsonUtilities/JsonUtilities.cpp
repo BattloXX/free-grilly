@@ -13,6 +13,7 @@
 #include "Network.h"
 #include "NotifyEvents.h"
 #include "Probe.h"
+#include "ProbeLimits.h"
 #include "Resume.h"
 #include "SharedLock.h"
 #include "Updater.h"
@@ -174,8 +175,8 @@ long connected_seconds(const Probe& probe){
     return now - probe.connected_time;
 }
 
-// Checks one probe entry and, when apply is true, stores it on the probe. Missing keys keep the
-// current value. Opengrill sends null for "no temperature", so null_is_zero turns an explicit null
+// Checks one probe entry and, when apply is true, stores it on the probe. Missing keys usually keep
+// the current value. Opengrill sends null for "no temperature", so null_is_zero turns an explicit null
 // temperature into 0 instead of keeping the current value.
 String update_probe(Probe& probe, JsonObjectConst item, bool apply, bool null_is_zero){
     FieldReader fields(item, true);     // Reads into the local copies below, the probe is only set at the end
@@ -210,6 +211,9 @@ String update_probe(Probe& probe, JsonObjectConst item, bool apply, bool null_is
     fields.text("type_icon", icon);
     fields.number("rest_minutes", rest, 0, 180);
     if(!fields.error.isEmpty()){ return fields.error; }
+    const auto limits = adjust_probe_limits(target, minimum, target_given, minimum_given);
+    target = limits.target;
+    minimum = limits.minimum;
     steps::Step step_list[steps::MAX_STEPS];
     size_t step_count = 0;
     bool steps_given = !item["steps"].isUnbound();
