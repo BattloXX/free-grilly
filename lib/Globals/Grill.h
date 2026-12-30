@@ -54,6 +54,7 @@ namespace grill {
     // Short stable code for esp_reset_reason(), set once at boot from a string literal so the
     // pointer stays valid for the life of the program. See main.cpp setup().
     extern const char* last_reset_reason;
+    extern bool restarted_after_crash;       // set once in setup(): a panic or a watchdog restarted the grill
     // Reason the device was last switched off deliberately, loaded from NVS at boot and kept until
     // the next deliberate off. "" = unknown. See GrillConfig::save_off_reason.
     extern char last_off_reason[16];

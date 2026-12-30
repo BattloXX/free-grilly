@@ -73,7 +73,7 @@ namespace config{
 
     String grill_name                   = "";
     String grill_uuid                   = "";
-    String grill_firmware_version       = "26.12.23.2";
+    String grill_firmware_version       = "26.12.30";
 
     String temperature_unit             = "celcius";
     bool beep_enabled                   = true;
@@ -234,6 +234,7 @@ namespace grill{
     // ***********************************
 
     const char* last_reset_reason       = "unknown";
+    bool restarted_after_crash          = false;
     char last_off_reason[16]            = "";
     std::atomic<bool> shutting_down{false};
     RTC_DATA_ATTR uint32_t sleep_wakes = 0;

@@ -37,6 +37,9 @@ int current_minimum_temp                = 0;
 std::string current_elapsed_time        = "";
 unsigned long millis_backlight_timeout  = 0;
 unsigned long millis_screen_timeout     = 0;
+// After a crash nobody asked for the screen: it starts as if its timeouts had run out, or a grill that
+// keeps crashing would never switch it off. A timeout of 0 (always on) stays on.
+std::atomic<bool> start_dark{false};
 bool          blink_phase               = false;   // flips every screen update, drives the alarm label blink
 
 static const unsigned char battery_icon[]       U8X8_PROGMEM = {0xfe,0x03,0x01,0x04,0x01,0x0c,0x01,0x0c,0x01,0x04,0xfe,0x03};
@@ -64,7 +67,8 @@ bool disp::init(void){
     screen.setContrast(22);
     screen.setFontMode(1);
     screen.setBitmapMode(1);
-    screen_background_pwr(ENABLE);
+    start_dark = grill::restarted_after_crash;
+    screen_background_pwr(start_dark && config::backlight_timeout_minutes > 0 ? DISABLE : ENABLE);
     screen_gate.open();
     return true;
 }
@@ -94,6 +98,7 @@ bool disp::show_settings_page(void){
 // task's frame would mix with it (same SPI pins), so draw_frame() turns the screen on.
 bool disp::wake(void){
     if (grill::shutting_down.load()) {return true;}
+    start_dark = false;
     screen_background_pwr(ENABLE);
     millis_screen_timeout = millis();
     screen_on_requested   = true;
@@ -317,7 +322,7 @@ bool disp::display_update(void) {
 void disp::draw_frame(void) {
     if (screen_on_requested.exchange(false)) { screen_pwr(ENABLE); }
     blink_phase = !blink_phase;
-    if (config::backlight_timeout_minutes > 0 and millis_backlight_timeout + (config::backlight_timeout_minutes * 60000) < millis()) {
+    if (config::backlight_timeout_minutes > 0 and (start_dark or millis_backlight_timeout + (config::backlight_timeout_minutes * 60000) < millis())) {
         screen_background_pwr(DISABLE);
     }
     // Keep the screen on while a password reset code is showing
@@ -330,7 +335,7 @@ void disp::draw_frame(void) {
         millis_backlight_timeout = millis();
         millis_screen_timeout = millis();
     }
-    if (config::screen_timeout_minutes > 0 and millis_screen_timeout + (config::screen_timeout_minutes * 60000) < millis()) {
+    if (config::screen_timeout_minutes > 0 and (start_dark or millis_screen_timeout + (config::screen_timeout_minutes * 60000) < millis())) {
         screen_pwr(DISABLE);
         return;
     }

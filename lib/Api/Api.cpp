@@ -24,6 +24,7 @@
 #include "Updater.h"
 #include "Web.h"
 #include "Loxone.h"
+#include <esp_core_dump.h>
 void allow_cross_origin_read();
 String current_admin_password();
 bool is_json_request();
@@ -42,6 +43,7 @@ void setup_api_routes()
         web::webserver.send(200,"application/json","{\"success\":true}"); request_remote_power_off();
     });
     web::webserver.on("/api/grill", HTTP_GET, get_api_grill);
+    web::webserver.on("/api/crash", HTTP_GET, get_api_crash);
     web::webserver.on("/api/events", HTTP_GET, get_api_events);
     web::webserver.on("/api/info", HTTP_GET, get_api_info);
 
@@ -483,6 +485,40 @@ void post_api_update_install(){
 
 void cors_api_update_install(){
     web::webserver.send(204);
+}
+
+// Where the last crash happened. The framework saves it in the flash's core dump partition, which survives
+// updates and switching off. Only addresses, no memory contents: decode them with the firmware.elf of the
+// build that crashed ("elf" is the start of its SHA-256).
+void get_api_crash(){
+    allow_cross_origin_read();
+    JsonDocument doc;
+    esp_core_dump_summary_t* dump = (esp_core_dump_summary_t*)calloc(1, sizeof(esp_core_dump_summary_t));
+    if(dump == nullptr){
+        web::webserver.send(503, "application/json", "{\"error\": \"Not enough memory\"}");
+        return;
+    }
+    const bool found = esp_core_dump_get_summary(dump) == ESP_OK;
+    doc["crash"] = found;
+    if(found){
+        char text[2 * sizeof(dump->app_elf_sha256) + 1];
+        snprintf(text, sizeof(text), "%.*s", (int)sizeof(dump->exc_task), dump->exc_task);
+        doc["task"] = text;     // char arrays are copied into the document
+        snprintf(text, sizeof(text), "%.*s", (int)sizeof(dump->app_elf_sha256), (const char*)dump->app_elf_sha256);
+        doc["elf"] = text;
+        doc["cause"] = dump->ex_info.exc_cause;
+        snprintf(text, sizeof(text), "0x%08x", (unsigned)dump->exc_pc);
+        doc["pc"] = text;
+        JsonArray backtrace = doc["backtrace"].to<JsonArray>();
+        for(uint32_t i = 0; i < dump->exc_bt_info.depth && i < 16; i++){
+            snprintf(text, sizeof(text), "0x%08x", (unsigned)dump->exc_bt_info.bt[i]);
+            backtrace.add(text);
+        }
+    }
+    free(dump);
+    String body;
+    serializeJson(doc, body);
+    web::webserver.send(200, "application/json", body);
 }
 
 // Resetting a forgotten admin password. Starting shows a code on the grill's screen for 5 minutes;

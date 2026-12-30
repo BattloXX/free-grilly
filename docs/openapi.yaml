@@ -1134,6 +1134,42 @@ components:
           description: The local wifi gateway
 
 paths:
+  /api/crash:
+    get:
+      summary: Where the last crash happened
+      description: >-
+        Read from the core dump in flash, which survives updates and switching off. Holds addresses only,
+        no memory contents. Decode them with the firmware.elf of the build that crashed.
+      responses:
+        "200":
+          description: The last crash, or only `crash` = false when none is saved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [crash]
+                properties:
+                  crash:
+                    type: boolean
+                  task:
+                    type: string
+                    example: tiT
+                    description: The task that crashed
+                  elf:
+                    type: string
+                    example: 5b24464b5c66d8f3
+                    description: Start of the SHA-256 of the firmware.elf that crashed
+                  cause:
+                    type: integer
+                    example: 29
+                    description: The processor's exception cause
+                  pc:
+                    type: string
+                    example: "0x400839dd"
+                  backtrace:
+                    type: array
+                    items:
+                      type: string
   /api/loxone:
     get:
       summary: Flat Loxone state in the configured temperature unit

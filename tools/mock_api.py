@@ -677,6 +677,8 @@ def handle(method, path, body, headers=None, query=""):
             else:
                 SETTINGS[key] = value
         return 200, SETTINGS
+    if method == "GET" and path == "/api/crash":
+        return 200, {"crash": False}
     if method == "GET" and path == "/api/info":
         capabilities = ["history", "eta", "clear_history", "alarm_mute", "alarm_probes",
                         "alarm_probe_mute", "calibration_offset", "diagnostics", "ota_upload", "cook_session", "power_saving",
