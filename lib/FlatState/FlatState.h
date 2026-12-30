@@ -10,14 +10,18 @@ struct Snapshot {
     int battery=0; bool charging=false, alarm=false;
     int auto_off_in=-1, off_drain_ua=-1; float off_hours=0;
     char off_reason[16]=""; bool online=true;
-    struct Probe { bool connected=false; float temp=0, target=0; int eta_min=-1; bool alarm=false; } probes[8];
+    struct Probe { bool connected=false; float temp=0, target=0; int eta_min=-1; bool alarm=false; float min=0; bool lid_open=false; } probes[8];
 };
+
+// 0 = disconnected or off, 1 = heating, 2 = ready, 3 = in range, 4 = too cold, 5 = too hot, 6 = lid open.
+int probe_state(const Snapshot::Probe& probe);
 
 struct FlatValue { char key[20]; char loxone[14]; char value[16]; float threshold; };
 
 class FlatState {
 public:
-    static constexpr size_t COUNT = 8 + 8 * 5;      // 8 for the grill, 5 per probe
+    static constexpr size_t FIELDS_PER_PROBE = 7;
+    static constexpr size_t COUNT = 8 + 8 * FIELDS_PER_PROBE;
 
     explicit FlatState(uint32_t heartbeat_ms=300000): heartbeat(heartbeat_ms) {}
     void reset() { initialized=false; }

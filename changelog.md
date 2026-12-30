@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### New
+- Loxone and MQTT expose each probe's minimum and range status, including lid-open detection
+- Loxone and MQTT can set the minimum and maximum separately in either order
+
 ### Fixes
 - The Loxone card (Miniserver address and UDP port) shows in Settings. It was built but never put on the page
 

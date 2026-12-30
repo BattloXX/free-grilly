@@ -19,7 +19,7 @@ Snapshot build_snapshot(){
     s.auto_off_in=grill::auto_off_in_seconds.load(); s.off_drain_ua=grill::off_drain_ua;
     s.off_hours=grill::off_seconds/3600.0f; strlcpy(s.off_reason,grill::last_off_reason,sizeof(s.off_reason)); s.online=!offline;
     Probe* probes[]={&grill::probe_1,&grill::probe_2,&grill::probe_3,&grill::probe_4,&grill::probe_5,&grill::probe_6,&grill::probe_7,&grill::probe_8};
-    for(int i=0;i<8;i++){ auto& p=*probes[i]; auto& d=s.probes[i]; d.connected=p.connected; d.temp=p.temperature; d.target=p.target_temperature; d.eta_min=p.eta_seconds<0?-1:p.eta_seconds/60; d.alarm=(grill::alarm_probes & (1<<i))!=0; }
+    for(int i=0;i<8;i++){ auto& p=*probes[i]; auto& d=s.probes[i]; d.connected=p.connected; d.temp=p.temperature; d.target=p.target_temperature; d.eta_min=p.eta_seconds<0?-1:p.eta_seconds/60; d.alarm=(grill::alarm_probes & (1<<i))!=0; d.min=p.minimum_temperature; d.lid_open=p.lid_open; }
     return s;
 }
 void integration_tick(){
@@ -37,7 +37,7 @@ void integration_tick(){
             resolved=WiFi.hostByName(host.c_str(),ip)==1;
         }
         if(resolved){
-            // "key=value;key=value". All values together are about 700 bytes
+            // "key=value;key=value". All values together are usually about 800 bytes
             static char packet[1024]; size_t length=0;
             auto send=[&](){ if(length==0) return; udp.beginPacket(ip,port); udp.write((const uint8_t*)packet,length); udp.endPacket(); length=0; };
             if(stopping) length=snprintf(packet,sizeof(packet),"online=0");
