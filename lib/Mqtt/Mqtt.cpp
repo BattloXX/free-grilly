@@ -88,6 +88,12 @@ void Mqtt::publish_discovery(){
         enabled      = config::mqtt_ha_discovery;
         fahrenheit   = config::temperature_unit == "fahrenheit";
     }
+    // Without memory for the copies they are empty, or even without a buffer (c_str() is a nullptr then,
+    // which restarted the grill). Tried again on the next loop.
+    if(topic_prefix.isEmpty() || uuid.isEmpty() || firmware.isEmpty() || grill_name.c_str() == nullptr){
+        Mqtt::discovery_publish_requested = true;
+        return;
+    }
     const ha::DeviceInput device{topic_prefix.c_str(), uuid.c_str(), grill_name.c_str(), firmware.c_str(), fahrenheit};
 
     JsonDocument doc;

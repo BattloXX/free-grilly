@@ -2,7 +2,13 @@
 
 ## Unreleased
 
+### New
+- `GET /api/crash` tells where the last crash happened, also after an update or switching off. Only addresses, no memory contents
+
 ### Fixes
+- The screen no longer stays on because the grill keeps restarting. After a crash it starts dark, as if its timeouts had run out, until a press or an alarm. A timeout of 0 (always on) stays on
+- Running out of memory for a moment no longer restarts the grill in two places: an mDNS packet that arrives then is dropped, and the Home Assistant discovery is sent later
+- WiFi takes at most 16 sending and 16 receiving buffers from memory instead of 32 each. Those could use up nearly everything that is free
 - The Loxone card (Miniserver address and UDP port) shows in Settings. It was built but never put on the page
 
 ## 26.12.23.2

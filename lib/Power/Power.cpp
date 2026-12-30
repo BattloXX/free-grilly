@@ -206,7 +206,8 @@ bool pwr::init(void) {
 	//!pinMode(gpio::power_screen_backlight, OUTPUT);
 	ledcSetup(gpio::pwm_screen_channel, gpio::pwm_screen_frequency, gpio::pwm_screen_resolution);
 	ledcAttachPin(gpio::power_screen_backlight, gpio::pwm_screen_channel);
-	setScreenBrightness(config::backlight_brightness);
+	// Dark after a crash, see start_dark in Display.cpp
+	setScreenBrightness(grill::restarted_after_crash && config::backlight_timeout_minutes > 0 ? 0 : config::backlight_brightness);
 	pinMode(gpio::power_adc_circuit, OUTPUT);
 	pinMode(gpio::power_probes, OUTPUT);
 	return true; 

@@ -234,6 +234,7 @@ namespace grill{
     // ***********************************
 
     const char* last_reset_reason       = "unknown";
+    bool restarted_after_crash          = false;
     char last_off_reason[16]            = "";
     std::atomic<bool> shutting_down{false};
     RTC_DATA_ATTR uint32_t sleep_wakes = 0;

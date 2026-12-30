@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <esp_log.h>
 #include <ArduinoJson.h>
 #include <SPI.h>
 #include <WebServer.h>
@@ -48,6 +49,7 @@ void task_mqtt(void* pvParameters);
 void task_powerbutton(void* pvParameters);
 void task_probes(void* pvParameters);
 void task_screen(void* pvParameters);
+void prepare_error_log();
 void task_webserver(void* pvParameters);
 void task_stackmonitor(void* pvParameters);
 
@@ -84,6 +86,10 @@ void setup() {
         case ESP_RST_EXT:        grill::last_reset_reason = "external";            break;
         default:                 grill::last_reset_reason = "unknown";             break;
     }
+    grill::restarted_after_crash = reset_reason == ESP_RST_PANIC || reset_reason == ESP_RST_INT_WDT
+                                || reset_reason == ESP_RST_TASK_WDT || reset_reason == ESP_RST_WDT;
+
+    prepare_error_log();
 
     if (reset_reason == ESP_RST_POWERON) {
         wake_stub_take_ignored();
@@ -251,6 +257,14 @@ void setup() {
 #endif
 }
 
+// The framework's libraries log errors with esp_log. Its locks and the output buffer are only created by the
+// first message, and that is often "out of memory": then the lock can't be created either, which restarts
+// the grill (seen with an mDNS packet that would otherwise just have been dropped). So log one line now.
+void prepare_error_log() {
+    esp_log_write(ESP_LOG_ERROR, "grill", "Error log ready\n");
+    fflush(stdout);
+}
+
 // ***********************************
 // * TASKS
 // ***********************************
@@ -409,7 +423,7 @@ void task_mqtt(void* pvParameters) {
                 mqtt_password = config::mqtt_password;
             }
             String key = String(config::mqtt_ha_discovery) + "|" + config::temperature_unit + "|" + config::grill_name;
-            if(key != discovery_key){
+            if(key.length() > 0 && key != discovery_key){     // empty: no memory for it right now
                 // The first time is covered by connecting
                 if(discovery_key != ""){ config::mqtt_client.request_publish_discovery(); }
                 discovery_key = key;
