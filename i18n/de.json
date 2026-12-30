@@ -363,7 +363,7 @@
   "A timer runs out": "Timer abgelaufen",
   "Power": "Energie",
   "Auto off after": "Automatisch aus nach",
-  "0 = never": "0 = nie",
+  "Without a probe or a running timer. 0 = never": "Ohne Fühler und ohne laufenden Timer. 0 = nie",
   "Power saving": "Energie sparen",
   "Longer battery life: Wi-Fi sleeps between beacons and the setup hotspot turns off once connected. The device may respond a little slower.": "Längere Akkulaufzeit: Das WLAN schläft zwischendurch und der Hotspot geht aus, sobald der Grill verbunden ist. Er reagiert dann etwas langsamer.",
   "MQTT / Opengrill publish interval": "Sendeintervall für MQTT / Opengrill",

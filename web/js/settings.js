@@ -68,7 +68,7 @@ const Settings = (() => {
       { key: "notify_timer", label: "A timer runs out", type: "toggle" },
     ] },
     { id: "power", title: "Power", fields: [
-      { key: "auto_off_minutes", label: "Auto off after", type: "stepper", min: 0, max: 1440, hint: "0 = never", suffix: () => "min" },
+      { key: "auto_off_minutes", label: "Auto off after", type: "stepper", min: 0, max: 1440, hint: "Without a probe or a running timer. 0 = never", suffix: () => "min" },
       { key: "power_saving", label: "Power saving", type: "toggle",
         hint: "Longer battery life: Wi-Fi sleeps between beacons and the setup hotspot turns off once connected. The device may respond a little slower." },
     ] },

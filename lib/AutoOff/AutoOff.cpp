@@ -1,18 +1,7 @@
 #include "AutoOff.h"
 
 AutoOffAction AutoOff::update(uint32_t now, uint32_t minutes, const AutoOffInputs& in) {
-    bool active = in.alarm || in.charging || in.button_activity;
-    for (int i = 0; i < 8; ++i) {
-        if (in.probe_connected[i]) {
-            float delta = in.probe_celsius[i] - reference_[i];
-            if (!connected_[i] || delta >= 3 || delta <= -3) {
-                reference_[i] = in.probe_celsius[i];
-                active = true;
-            }
-            active = active || in.probe_celsius[i] >= 40;
-        }
-        connected_[i] = in.probe_connected[i];
-    }
+    bool active = in.probe_connected || in.timer_running || in.alarm || in.charging || in.button_activity;
     timeout_ms_ = minutes * 60000u;
     if (!initialized_ || active || !minutes) {
         initialized_ = true;

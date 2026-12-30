@@ -1011,7 +1011,9 @@ components:
           default: 30
           minimum: 0
           maximum: 1440
-          description: Idle timeout in minutes; 0 disables auto-off. A 60-second warning follows.
+          description: >-
+            Idle timeout in minutes; 0 disables auto-off. A 60-second warning follows. The grill is not
+            idle while a probe is connected, a timer runs, an alarm sounds or it charges.
         publish_interval_seconds:
           type: integer
           default: 5

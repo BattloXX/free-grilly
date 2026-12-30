@@ -1,5 +1,10 @@
 # Changelog (firmware only)
 
+## Unreleased
+
+### Changes
+- The grill stays on while a probe is connected or a timer runs. Auto-off used to count a probe below 40 °C that barely changed as idle and ignored running timers. A forgotten probe now drains the battery down to the low-battery cutoff
+
 ## 26.12.30
 Fixes restarts that also kept the screen on. Install it from Settings > Firmware updates with the `-ota.bin` file, or with the Android app.
 
