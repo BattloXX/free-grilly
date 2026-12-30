@@ -1162,9 +1162,9 @@ void task_battery(void* pvParameters) {
             Probe* probes[] = {&grill::probe_1, &grill::probe_2, &grill::probe_3, &grill::probe_4,
                                &grill::probe_5, &grill::probe_6, &grill::probe_7, &grill::probe_8};
             for (int i = 0; i < 8; ++i) {
-                inputs.probe_connected[i] = probes[i]->connected;
-                inputs.probe_celsius[i] = probes[i]->celcius;
+                inputs.probe_connected = inputs.probe_connected || probes[i]->connected;
             }
+            inputs.timer_running = grill::timer_list.first_running(millis()) >= 0;
             timeout = config::auto_off_minutes;
         }
         inputs.alarm = grill::alarm_sounding;
