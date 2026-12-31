@@ -1,5 +1,11 @@
 # Changelog (firmware only)
 
+## 26.12.31
+Fixes a restart caused by other devices on the network. Install it from Settings > Firmware updates with the `-ota.bin` file, or with the Android app.
+
+### Fixes
+- The grill no longer restarts when an mDNS packet (used to find devices by name) confirms the same answer twice while the grill still waits to send it. The framework's mDNS library read an empty list there; the grill now builds that library itself with the missing check
+
 ## 26.12.30.1
 
 ### Changes

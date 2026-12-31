@@ -1,0 +1,9 @@
+{
+  "name": "MdnsFix",
+  "version": "4.4.7",
+  "description": "mDNS component of ESP-IDF 4.4.7 with one missing check added",
+  "license": "Apache-2.0",
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "build": { "libArchive": false }
+}
