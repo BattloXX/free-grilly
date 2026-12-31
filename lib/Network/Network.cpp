@@ -2,6 +2,7 @@
 
 #include <WiFi.h>
 #include <ESPmDNS.h>
+#include <MdnsFix.h>   // links the corrected mDNS component instead of the framework's
 #include <Preferences.h>
 #include <esp32-hal-cpu.h>
 
